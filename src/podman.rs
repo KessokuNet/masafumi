@@ -1624,7 +1624,9 @@ mod tests {
         assert!(mock.state.lock().unwrap().dirs.contains("/data/nonempty"));
 
         // Empty directory succeeds.
-        mock.delete_file("minecraft", "/data/testdir").await.unwrap();
+        mock.delete_file("minecraft", "/data/testdir")
+            .await
+            .unwrap();
         assert!(!mock.state.lock().unwrap().dirs.contains("/data/testdir"));
     }
 

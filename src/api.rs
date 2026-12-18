@@ -394,7 +394,9 @@ async fn read_file(
 ) -> Result<Json<crate::model::FileContentDto>, ApiError> {
     let path = q.path.as_deref().unwrap_or("/data");
     let force_text = q.text.unwrap_or(false);
-    Ok(Json(state.client()?.read_file(&id, path, force_text).await?))
+    Ok(Json(
+        state.client()?.read_file(&id, path, force_text).await?,
+    ))
 }
 
 async fn read_file_raw(
