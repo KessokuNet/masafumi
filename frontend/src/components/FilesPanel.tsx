@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowLeft,
@@ -18,7 +18,10 @@ import {
   TriangleAlert,
 } from "lucide-react";
 
-import { FileEditor } from "@/components/FileEditor";
+// Monaco (via FileEditor) is heavy; load it only when a text file is opened.
+const FileEditor = lazy(() =>
+  import("@/components/FileEditor").then((m) => ({ default: m.FileEditor })),
+);
 import { FileViewer } from "@/components/FileViewer";
 import { NbtEditor } from "@/components/NbtEditor";
 import { Button } from "@/components/ui/button";
@@ -562,15 +565,24 @@ export function FilesPanel({
       );
     }
     return (
-      <FileEditor
-        key={`${file.path}:${openFile.dataUpdatedAt}`}
-        containerId={containerId}
-        file={file}
-        isDark={isDark}
-        onExit={() => setOpenPath(null)}
-        onSaved={invalidateFiles}
-        onOpenPath={(p) => openFileWithMode(p, "edit")}
-      />
+      <Suspense
+        fallback={
+          <div className="flex min-h-0 flex-1 flex-col rounded-xl border bg-card p-4">
+            <Skeleton className="h-6 w-64" />
+            <Skeleton className="mt-3 h-full w-full" />
+          </div>
+        }
+      >
+        <FileEditor
+          key={`${file.path}:${openFile.dataUpdatedAt}`}
+          containerId={containerId}
+          file={file}
+          isDark={isDark}
+          onExit={() => setOpenPath(null)}
+          onSaved={invalidateFiles}
+          onOpenPath={(p) => openFileWithMode(p, "edit")}
+        />
+      </Suspense>
     );
   }
 
