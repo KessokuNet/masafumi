@@ -8,25 +8,28 @@ import { cn } from "@/lib/utils";
 const HOLD_DURATION_MS = 3000;
 
 export function DeleteFileDialog({
-  path,
+  paths,
   deleting,
   error,
   onCancel,
   onConfirm,
 }: {
-  path: string | null;
+  paths: string[];
   deleting: boolean;
   error: string | null;
   onCancel: () => void;
-  onConfirm: (path: string) => void;
+  onConfirm: (paths: string[]) => void;
 }) {
   const [holding, setHolding] = useState(false);
   const [progress, setProgress] = useState(0);
 
   const rafRef = useRef<number | null>(null);
   const triggeredRef = useRef(false);
-  const pathRef = useRef(path);
-  pathRef.current = path;
+  const pathsRef = useRef(paths);
+  pathsRef.current = paths;
+
+  const open = paths.length > 0;
+  const pathsKey = paths.join("\0");
 
   const stopRaf = useCallback(() => {
     if (rafRef.current !== null) {
@@ -43,19 +46,19 @@ export function DeleteFileDialog({
     }
   }, [stopRaf]);
 
-  // Reset state when target file changes or when a delete attempt errors out.
+  // Reset state when target paths change or when a delete attempt errors out.
   useEffect(() => {
     stopRaf();
     triggeredRef.current = false;
     setHolding(false);
     setProgress(0);
-  }, [path, error, stopRaf]);
+  }, [pathsKey, error, stopRaf]);
 
   useEffect(() => stopRaf, [stopRaf]);
 
   // Escape closes the dialog unless a delete request is in flight.
   useEffect(() => {
-    if (!path) return;
+    if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !deleting) {
         e.preventDefault();
@@ -64,11 +67,13 @@ export function DeleteFileDialog({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [path, deleting, onCancel]);
+  }, [open, deleting, onCancel]);
 
   const startHold = useCallback(() => {
-    if (!pathRef.current || deleting || triggeredRef.current || rafRef.current !== null) return;
-    const targetPath = pathRef.current;
+    if (pathsRef.current.length === 0 || deleting || triggeredRef.current || rafRef.current !== null) {
+      return;
+    }
+    const targetPaths = [...pathsRef.current];
     const startedAt = performance.now();
     setHolding(true);
 
@@ -81,7 +86,7 @@ export function DeleteFileDialog({
         rafRef.current = null;
         triggeredRef.current = true;
         setHolding(false);
-        onConfirm(targetPath);
+        onConfirm(targetPaths);
         return;
       }
       rafRef.current = requestAnimationFrame(tick);
@@ -90,15 +95,18 @@ export function DeleteFileDialog({
     rafRef.current = requestAnimationFrame(tick);
   }, [deleting, onConfirm]);
 
-  if (!path) return null;
+  if (!open) return null;
 
-  const fileName = baseName(path);
+  const single = paths.length === 1;
+  const singleName = single ? baseName(paths[0]) : "";
   const remainingSec = Math.max(0.1, ((1 - progress) * HOLD_DURATION_MS) / 1000).toFixed(1);
   const label = deleting
     ? "Deleting…"
     : holding
       ? `Hold to delete (${remainingSec}s)`
-      : "Hold to delete (3s)";
+      : single
+        ? "Hold to delete (3s)"
+        : `Hold to delete ${paths.length} (3s)`;
 
   return (
     <div
@@ -120,16 +128,38 @@ export function DeleteFileDialog({
           </div>
           <div className="min-w-0 flex-1 space-y-1.5">
             <h2 id="delete-file-title" className="text-base font-semibold text-foreground">
-              Delete file?
+              {single ? "Delete item?" : `Delete ${paths.length} items?`}
             </h2>
             <p id="delete-file-desc" className="text-sm text-muted-foreground">
-              This will permanently delete{" "}
-              <span className="break-all font-mono font-medium text-foreground">{fileName}</span>.
-              This action cannot be undone.
+              {single ? (
+                <>
+                  This will permanently delete{" "}
+                  <span className="break-all font-mono font-medium text-foreground">
+                    {singleName}
+                  </span>
+                  . Directories can only be deleted when empty. This action cannot be undone.
+                </>
+              ) : (
+                <>
+                  This will permanently delete{" "}
+                  <span className="font-medium text-foreground">{paths.length} selected items</span>
+                  . Non-empty directories will not be deleted. This action cannot be undone.
+                </>
+              )}
             </p>
-            <p className="break-all rounded-md border border-border bg-muted/50 px-2.5 py-1.5 font-mono text-xs text-muted-foreground">
-              {path}
-            </p>
+            {single ? (
+              <p className="break-all rounded-md border border-border bg-muted/50 px-2.5 py-1.5 font-mono text-xs text-muted-foreground">
+                {paths[0]}
+              </p>
+            ) : (
+              <ul className="max-h-36 space-y-1 overflow-y-auto rounded-md border border-border bg-muted/50 px-2.5 py-1.5 font-mono text-xs text-muted-foreground">
+                {paths.map((p) => (
+                  <li key={p} className="truncate" title={p}>
+                    {p}
+                  </li>
+                ))}
+              </ul>
+            )}
           </div>
         </div>
 
@@ -177,7 +207,11 @@ export function DeleteFileDialog({
                 cancelHold();
               }
             }}
-            aria-label={`Hold for 3 seconds to permanently delete ${fileName}`}
+            aria-label={
+              single
+                ? `Hold for 3 seconds to permanently delete ${singleName}`
+                : `Hold for 3 seconds to permanently delete ${paths.length} items`
+            }
             className={cn(
               "relative inline-flex h-9 select-none touch-none items-center justify-center overflow-hidden rounded-md border border-red-300 bg-red-50 px-3.5 text-sm font-medium text-red-700 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500 disabled:pointer-events-none disabled:opacity-60 dark:border-red-900/80 dark:bg-red-950/50 dark:text-red-300",
               !deleting && "hover:bg-red-100/80 dark:hover:bg-red-950/80",

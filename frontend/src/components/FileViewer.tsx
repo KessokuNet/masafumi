@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   Check,
   Copy,
+  Download,
   Hash,
   Minus,
   Pencil,
@@ -83,11 +84,13 @@ export function FileViewer({
   file,
   onBack,
   onEdit,
+  onDownload,
   onDelete,
 }: {
   file: FileContent;
   onBack: () => void;
   onEdit: () => void;
+  onDownload?: () => void;
   onDelete?: () => void;
 }) {
   const content = file.content ?? "";
@@ -257,6 +260,19 @@ export function FileViewer({
           >
             {copied ? <Check className="size-4 text-emerald-500" /> : <Copy className="size-4" />}
           </Button>
+          {onDownload && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="size-8"
+              title="Download to disk"
+              aria-label="Download to disk"
+              onClick={onDownload}
+            >
+              <Download className="size-4" />
+            </Button>
+          )}
           <Button type="button" size="sm" onClick={onEdit} className="ml-1">
             <Pencil className="size-3.5" /> Edit
           </Button>

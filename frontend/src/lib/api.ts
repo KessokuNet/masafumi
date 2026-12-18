@@ -1,6 +1,6 @@
 /** Typed client for the Masafumi API. Types mirror `src/model.rs`. */
 import { mockApi, mockSubscribeLogs, type LogHandlers } from "./mockApi";
-import type { PanelSettings } from "./settings";
+import type { ServerPanelSettings } from "./settings";
 
 export type { LogHandlers };
 
@@ -274,8 +274,10 @@ const realApi = {
     fetchJson<FileEntry[]>(
       `/api/containers/${encodeURIComponent(id)}/files?path=${encodeURIComponent(path)}${recursive ? "&recursive=true" : ""}`,
     ),
-  readFile: (id: string, path: string) =>
-    fetchJson<FileContent>(`/api/containers/${encodeURIComponent(id)}/file?path=${encodeURIComponent(path)}`),
+  readFile: (id: string, path: string, forceText = false) =>
+    fetchJson<FileContent>(
+      `/api/containers/${encodeURIComponent(id)}/file?path=${encodeURIComponent(path)}${forceText ? "&text=true" : ""}`,
+    ),
   writeFile: (id: string, path: string, content: string) =>
     fetchJson<{ ok: boolean; path: string }>(`/api/containers/${encodeURIComponent(id)}/files`, {
       method: "PUT",
@@ -291,6 +293,27 @@ const realApi = {
       method: "POST",
       body: JSON.stringify({ from, dest_dir: destDir }),
     }),
+  copyFile: (id: string, from: string, destDir: string) =>
+    fetchJson<{ ok: boolean; path: string }>(`/api/containers/${encodeURIComponent(id)}/files/copy`, {
+      method: "POST",
+      body: JSON.stringify({ from, dest_dir: destDir }),
+    }),
+  downloadFile: async (id: string, path: string): Promise<Blob> => {
+    const res = await fetch(
+      `/api/containers/${encodeURIComponent(id)}/file/raw?path=${encodeURIComponent(path)}`,
+    );
+    if (!res.ok) {
+      let message = `${res.status} ${res.statusText}`;
+      try {
+        const body = (await res.json()) as { error?: string };
+        if (body.error) message = body.error;
+      } catch {
+        // Non-JSON error body; keep the status line.
+      }
+      throw new Error(message);
+    }
+    return res.blob();
+  },
   deleteFile: (id: string, path: string) =>
     fetchJson<{ ok: boolean; path: string }>(
       `/api/containers/${encodeURIComponent(id)}/file?path=${encodeURIComponent(path)}`,
@@ -301,9 +324,9 @@ const realApi = {
       method: "POST",
       body: JSON.stringify(service ? { service } : {}),
     }),
-  settings: () => fetchJson<PanelSettings>("/api/settings"),
-  updateSettings: (settings: PanelSettings, init?: RequestInit) =>
-    fetchJson<PanelSettings>("/api/settings", {
+  settings: () => fetchJson<ServerPanelSettings>("/api/settings"),
+  updateSettings: (settings: ServerPanelSettings, init?: RequestInit) =>
+    fetchJson<ServerPanelSettings>("/api/settings", {
       method: "PUT",
       body: JSON.stringify(settings),
       ...init,

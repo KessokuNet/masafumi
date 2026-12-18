@@ -26,18 +26,17 @@ import type {
 } from "./api";
 
 import { createMockLevelDatBase64, createMockPlayerDatBase64 } from "./nbt";
-import type { PanelSettings } from "./settings";
+import type { ServerPanelSettings } from "./settings";
 
 const delay = (ms = 120) => new Promise<void>((r) => setTimeout(r, ms));
 const clone = <T,>(v: T): T => structuredClone(v);
 const shortId = (id: string) => id.slice(0, 12);
 
 // Mirrors the server-side defaults; the mock "server" keeps its own copy.
-let mockPanelSettings: PanelSettings = {
+let mockPanelSettings: ServerPanelSettings = {
   headingMode: "text",
   headingText: "Masafumi MC",
   headingImage: "",
-  theme: "light",
 };
 
 const MC_ID = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -669,7 +668,7 @@ export const mockApi = {
     await delay(80);
     return listDir(path, recursive);
   },
-  readFile: async (_id: string, path: string): Promise<FileContent> => {
+  readFile: async (_id: string, path: string, forceText = false): Promise<FileContent> => {
     await delay(80);
     const f = mockFiles.get(path);
     if (!f) throw new Error(`no such file: ${path}`);
@@ -678,6 +677,16 @@ export const mockApi = {
       : f.contentBase64
         ? Math.floor((f.contentBase64.length * 3) / 4)
         : 4096;
+    if (forceText) {
+      return {
+        path,
+        binary: false,
+        content: f.content ?? (f.contentBase64 ? atob(f.contentBase64) : ""),
+        content_base64: null,
+        size_bytes: byteSize,
+        modified_epoch: f.modified,
+      };
+    }
     return {
       path,
       binary: f.binary,
@@ -727,8 +736,69 @@ export const mockApi = {
     }
     return { ok: true, path: dest };
   },
+  copyFile: async (_id: string, from: string, destDir: string) => {
+    await delay(80);
+    const normDest = normalizeDir(destDir);
+    if (normDest === from || normDest.startsWith(`${from}/`)) {
+      throw new Error("cannot copy a folder into itself");
+    }
+    const isFile = mockFiles.has(from);
+    const isDir = mockDirs.has(from);
+    if (!isFile && !isDir) throw new Error(`no such file: ${from}`);
+    mockDirs.add(normDest);
+    const origName = from.split("/").pop() ?? from;
+    const candidate = (n: number) => {
+      const suffix = n === 1 ? " (copy)" : ` (copy ${n})`;
+      if (isDir) return `${origName}${suffix}`;
+      const dot = origName.lastIndexOf(".");
+      return dot > 0 ? `${origName.slice(0, dot)}${suffix}${origName.slice(dot)}` : `${origName}${suffix}`;
+    };
+    let target = `${normDest}/${origName}`;
+    let n = 1;
+    while (mockFiles.has(target) || mockDirs.has(target)) {
+      target = `${normDest}/${candidate(n++)}`;
+    }
+    if (isFile) {
+      mockFiles.set(target, clone(mockFiles.get(from)!));
+      return { ok: true, path: target };
+    }
+    const prefix = `${from}/`;
+    for (const d of [...mockDirs]) {
+      if (d === from || d.startsWith(prefix)) {
+        mockDirs.add(`${target}${d.slice(from.length)}`);
+      }
+    }
+    for (const [p, f] of [...mockFiles]) {
+      if (p.startsWith(prefix)) {
+        mockFiles.set(`${target}${p.slice(from.length)}`, clone(f));
+      }
+    }
+    return { ok: true, path: target };
+  },
+  downloadFile: async (_id: string, path: string): Promise<Blob> => {
+    await delay(60);
+    const f = mockFiles.get(path);
+    if (!f) throw new Error(`no such file: ${path}`);
+    if (f.contentBase64) {
+      const bin = atob(f.contentBase64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      return new Blob([bytes], { type: "application/octet-stream" });
+    }
+    return new Blob([f.content ?? ""], { type: "application/octet-stream" });
+  },
   deleteFile: async (_id: string, path: string) => {
     await delay(80);
+    if (path === "/data") throw new Error("cannot delete /data itself");
+    if (mockDirs.has(path)) {
+      const prefix = `${path}/`;
+      const hasChildren =
+        [...mockFiles.keys()].some((p) => p.startsWith(prefix)) ||
+        [...mockDirs].some((d) => d.startsWith(prefix));
+      if (hasChildren) throw new Error(`directory is not empty: ${path}`);
+      mockDirs.delete(path);
+      return { ok: true, path };
+    }
     if (!mockFiles.has(path)) throw new Error(`no such file: ${path}`);
     mockFiles.delete(path);
     return { ok: true, path };
@@ -742,11 +812,11 @@ export const mockApi = {
     }
     return actionResult("restart", service ? `Container minecraft-${service}-1 Restarted` : "[+] Running 2/2\n ✔ Container minecraft-mc-1 Restarted\n ✔ Container minecraft-wormhole-1 Restarted");
   },
-  settings: async (): Promise<PanelSettings> => {
+  settings: async (): Promise<ServerPanelSettings> => {
     await delay(40);
     return clone(mockPanelSettings);
   },
-  updateSettings: async (settings: PanelSettings): Promise<PanelSettings> => {
+  updateSettings: async (settings: ServerPanelSettings): Promise<ServerPanelSettings> => {
     await delay(40);
     mockPanelSettings = clone(settings);
     return clone(settings);

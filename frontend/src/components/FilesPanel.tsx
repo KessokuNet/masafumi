@@ -2,8 +2,14 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowLeft,
+  Check,
+  CheckSquare,
   ChevronRight,
+  ClipboardPaste,
+  Copy,
+  CopyPlus,
   Database,
+  Download,
   Eye,
   File,
   FileArchive,
@@ -12,11 +18,15 @@ import {
   FileText,
   Folder,
   FolderOpen,
+  MoreVertical,
   Pencil,
   Play,
   Search,
+  Square,
   Trash2,
   TriangleAlert,
+  Upload,
+  X,
 } from "lucide-react";
 
 // Monaco (via FileEditor) is heavy; load it only when a text file is opened.
@@ -30,7 +40,17 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { api, type FileContent, type FileEntry } from "@/lib/api";
-import { baseName, extOf, formatModified, isNbtPath, parentOf, typeLabel } from "@/lib/files";
+import {
+  baseName,
+  extOf,
+  fileToBase64,
+  formatModified,
+  isKnownTextPath,
+  isNbtPath,
+  parentOf,
+  triggerBlobDownload,
+  typeLabel,
+} from "@/lib/files";
 import { formatBytes } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
@@ -56,6 +76,8 @@ function EntryIcon({ entry, className }: { entry: FileEntry; className?: string 
   }
   switch (extOf(entry.path)) {
     case "json":
+    case "jsonc":
+    case "json5":
       return <FileJson className={cn(cls, "text-amber-600 dark:text-amber-400")} />;
     case "jar":
     case "zip":
@@ -215,18 +237,48 @@ export function FilesPanel({
   const [selectedFile, setSelectedFile] = useState<FileEntry | null>(null);
   const [openPath, setOpenPath] = useState<string | null>(null);
   const [openMode, setOpenMode] = useState<"view" | "edit">("edit");
+  const [openForceText, setOpenForceText] = useState(false);
   const [dragFrom, setDragFrom] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
-  const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
+  const [deleteTargets, setDeleteTargets] = useState<string[]>([]);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedPaths, setSelectedPaths] = useState<Set<string>>(() => new Set());
+  const [copiedPaths, setCopiedPaths] = useState<string[]>([]);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [uploadStatus, setUploadStatus] = useState<string | null>(null);
+  const [uploadDropDir, setUploadDropDir] = useState<string | null>(null);
   const [colWidths, setColWidths] = useState<Record<string, number>>({});
 
   const columnsRef = useRef<HTMLDivElement>(null);
+  const uploadInputRef = useRef<HTMLInputElement>(null);
+  const mobileMenuRef = useRef<HTMLDivElement>(null);
   const itemButtonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const colContainerRefs = useRef<Map<number, HTMLElement>>(new Map());
   const pendingFocusPathRef = useRef<string | null>(null);
   const pendingEnterColRef = useRef<number | null>(null);
+
+  const activeDir = openDirs[Math.min(focusedCol, openDirs.length - 1)] ?? ROOT_DIR;
+  const selectedList = useMemo(() => [...selectedPaths], [selectedPaths]);
+
+  useEffect(() => {
+    if (!mobileMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (mobileMenuRef.current && !mobileMenuRef.current.contains(e.target as Node)) {
+        setMobileMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMobileMenuOpen(false);
+    };
+    window.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [mobileMenuOpen]);
 
   const enabled = !!containerId && running;
 
@@ -294,10 +346,14 @@ export function FilesPanel({
     el.scrollTo({ left: el.scrollWidth, behavior: "smooth" });
   }, [openDirs.length, selectedFile?.path]);
 
-  const openFileWithMode = useCallback((path: string, mode: "view" | "edit") => {
-    setOpenMode(mode);
-    setOpenPath(path);
-  }, []);
+  const openFileWithMode = useCallback(
+    (path: string, mode: "view" | "edit", forceText = false) => {
+      setOpenForceText(forceText);
+      setOpenMode(mode);
+      setOpenPath(path);
+    },
+    [],
+  );
 
   const jumpToDirInColumns = useCallback((dirPath: string) => {
     const clean = dirPath.replace(/\/+$/, "");
@@ -332,8 +388,8 @@ export function FilesPanel({
   }, [recursiveListing.data, filter]);
 
   const openFile = useQuery({
-    queryKey: ["file", containerId, openPath],
-    queryFn: () => api.readFile(containerId as string, openPath as string),
+    queryKey: ["file", containerId, openPath, openForceText],
+    queryFn: () => api.readFile(containerId as string, openPath as string, openForceText),
     enabled: enabled && !!openPath,
     retry: false,
   });
@@ -365,26 +421,133 @@ export function FilesPanel({
   });
 
   const deleteMutation = useMutation({
-    mutationFn: (path: string) => api.deleteFile(containerId as string, path),
-    onSuccess: (_data, deletedPath) => {
-      setDeleteTarget(null);
+    mutationFn: async (paths: string[]) => {
+      // Delete deepest paths first so files inside a selected folder are
+      // removed before attempting `rmdir` on the folder itself.
+      const ordered = [...paths].sort((a, b) => b.length - a.length);
+      for (const path of ordered) {
+        await api.deleteFile(containerId as string, path);
+      }
+      return ordered;
+    },
+    onSuccess: (deletedPaths) => {
+      const deletedSet = new Set(deletedPaths);
+      setDeleteTargets([]);
       setDeleteError(null);
       setActionError(null);
       invalidateFiles();
-      if (selectedFile?.path === deletedPath) {
+      setSelectedPaths((prev) => {
+        if (prev.size === 0) return prev;
+        const next = new Set(prev);
+        for (const p of deletedPaths) next.delete(p);
+        return next;
+      });
+      setCopiedPaths((prev) => prev.filter((p) => !deletedSet.has(p)));
+      setOpenDirs((prev) => {
+        const idx = prev.findIndex((d) => deletedSet.has(d));
+        return idx > 0 ? prev.slice(0, idx) : prev;
+      });
+      if (selectedFile && deletedSet.has(selectedFile.path)) {
         setSelectedFile(null);
       }
-      if (openPath === deletedPath) {
+      if (openPath && deletedSet.has(openPath)) {
         setOpenPath(null);
       }
     },
     onError: (err) => setDeleteError((err as Error).message),
   });
 
-  const requestDelete = (path: string) => {
+  const copyMutation = useMutation({
+    mutationFn: async (items: Array<{ from: string; destDir: string }>) => {
+      for (const item of items) {
+        await api.copyFile(containerId as string, item.from, item.destDir);
+      }
+    },
+    onSuccess: () => {
+      setActionError(null);
+      invalidateFiles();
+    },
+    onError: (err) => setActionError((err as Error).message),
+  });
+
+  const requestDelete = (paths: string | string[]) => {
+    const list = Array.isArray(paths) ? paths : [paths];
+    if (list.length === 0) return;
     setDeleteError(null);
-    setDeleteTarget(path);
+    setDeleteTargets(list);
   };
+
+  const toggleSelectMode = () => {
+    setSelectMode((prev) => {
+      if (prev) setSelectedPaths(new Set());
+      return !prev;
+    });
+  };
+
+  const toggleSelectedPath = (path: string) => {
+    setSelectedPaths((prev) => {
+      const next = new Set(prev);
+      if (next.has(path)) next.delete(path);
+      else next.add(path);
+      return next;
+    });
+  };
+
+  const handleDuplicateSelected = () => {
+    if (selectedList.length === 0 || copyMutation.isPending) return;
+    setActionError(null);
+    copyMutation.mutate(selectedList.map((from) => ({ from, destDir: parentOf(from) })));
+  };
+
+  const handleCopySelected = () => {
+    if (selectedList.length === 0) return;
+    setActionError(null);
+    setCopiedPaths(selectedList);
+  };
+
+  const handlePaste = () => {
+    if (copiedPaths.length === 0 || copyMutation.isPending) return;
+    setActionError(null);
+    copyMutation.mutate(copiedPaths.map((from) => ({ from, destDir: activeDir })));
+  };
+
+  const handleDownloadPath = async (path: string) => {
+    if (!containerId) return;
+    setActionError(null);
+    try {
+      const blob = await api.downloadFile(containerId, path);
+      triggerBlobDownload(blob, baseName(path));
+    } catch (err) {
+      setActionError((err as Error).message);
+    }
+  };
+
+  const uploadFilesToDir = async (files: FileList | File[], destDir: string) => {
+    if (!containerId) return;
+    const list = Array.from(files);
+    if (list.length === 0) return;
+    setActionError(null);
+    const errors: string[] = [];
+    for (let i = 0; i < list.length; i++) {
+      const file = list[i];
+      setUploadStatus(`Uploading ${i + 1}/${list.length}: ${file.name}…`);
+      try {
+        const b64 = await fileToBase64(file);
+        const destPath = `${destDir.replace(/\/+$/, "")}/${file.name}`;
+        await api.writeFileBase64(containerId, destPath, b64);
+      } catch (err) {
+        errors.push(`${file.name}: ${(err as Error).message}`);
+      }
+    }
+    setUploadStatus(null);
+    invalidateFiles();
+    if (errors.length > 0) {
+      setActionError(`Upload failed: ${errors.join("; ")}`);
+    }
+  };
+
+  const isExternalFileDrag = (e: React.DragEvent) =>
+    !dragFrom && Array.from(e.dataTransfer.types).includes("Files");
 
   const dropOnDir = (destDir: string) => {
     if (!dragFrom) return;
@@ -545,17 +708,17 @@ export function FilesPanel({
 
   const deleteDialog = (
     <DeleteFileDialog
-      path={deleteTarget}
+      paths={deleteTargets}
       deleting={deleteMutation.isPending}
       error={deleteError}
       onCancel={() => {
         if (deleteMutation.isPending) return;
-        setDeleteTarget(null);
+        setDeleteTargets([]);
         setDeleteError(null);
       }}
-      onConfirm={(path) => {
+      onConfirm={(paths) => {
         setDeleteError(null);
-        deleteMutation.mutate(path);
+        deleteMutation.mutate(paths);
       }}
     />
   );
@@ -583,27 +746,36 @@ export function FilesPanel({
       );
     }
     const file = openFile.data;
-    if (isNbtPath(file.path) && file.content_base64) {
+    if (!openForceText && isNbtPath(file.path) && file.content_base64) {
       return (
         <>
           <NbtEditor
             key={`${file.path}:${openFile.dataUpdatedAt}`}
             containerId={containerId}
             file={file}
-            onExit={() => setOpenPath(null)}
+            onExit={() => {
+              setOpenPath(null);
+              setOpenForceText(false);
+            }}
             onSaved={invalidateFiles}
-            onOpenPath={(p) => setOpenPath(p)}
+            onOpenPath={(p) => openFileWithMode(p, "edit", false)}
+            onEditAsText={() => openFileWithMode(file.path, "edit", true)}
           />
           {deleteDialog}
         </>
       );
     }
-    if (file.binary) {
+    if (!openForceText && file.binary) {
       return (
         <>
           <BinaryFileView
             file={file}
-            onBack={() => setOpenPath(null)}
+            onBack={() => {
+              setOpenPath(null);
+              setOpenForceText(false);
+            }}
+            onEditAsText={() => openFileWithMode(file.path, "edit", true)}
+            onDownload={() => void handleDownloadPath(file.path)}
             onDelete={() => requestDelete(file.path)}
           />
           {deleteDialog}
@@ -617,6 +789,7 @@ export function FilesPanel({
             file={file}
             onBack={() => setOpenPath(null)}
             onEdit={() => setOpenMode("edit")}
+            onDownload={() => void handleDownloadPath(file.path)}
             onDelete={() => requestDelete(file.path)}
           />
           {deleteDialog}
@@ -650,19 +823,180 @@ export function FilesPanel({
   // ---- Browse view: Resizable Miller columns with keyboard nav & drag-and-drop ----
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border bg-card shadow-xs">
-      {/* Compact top bar: breadcrumbs + keyboard/drag hints + search */}
-      <div className="flex flex-wrap items-center gap-3 border-b px-3.5 py-2.5">
-        <Breadcrumbs
-          dirs={openDirs}
-          onNavigateIndex={(idx) => {
-            setOpenDirs((prev) => prev.slice(0, idx + 1));
-            setFocusedCol(idx);
-            setSelectedFile(null);
-          }}
-        />
-        <span className="hidden text-xs text-muted-foreground xl:inline">
-          ↑↓ select · Tab / Shift+Tab or ←→ in/out · drag to move · drag divider to resize
-        </span>
+      {/* Hidden upload input */}
+      <input
+        ref={uploadInputRef}
+        type="file"
+        multiple
+        className="hidden"
+        onChange={(e) => {
+          if (e.target.files && e.target.files.length > 0) {
+            void uploadFilesToDir(e.target.files, activeDir);
+          }
+          e.target.value = "";
+        }}
+      />
+
+      {/* Compact top bar: breadcrumbs + desktop actions + search + mobile top-right menu */}
+      <div className="flex flex-wrap items-center gap-2 border-b px-3.5 py-2.5">
+        <div className="flex min-w-0 flex-1 items-center justify-between gap-2 md:flex-initial">
+          <Breadcrumbs
+            dirs={openDirs}
+            onNavigateIndex={(idx) => {
+              setOpenDirs((prev) => prev.slice(0, idx + 1));
+              setFocusedCol(idx);
+              setSelectedFile(null);
+            }}
+          />
+
+          {/* Mobile top-right corner menu popup */}
+          <div ref={mobileMenuRef} className="relative md:hidden">
+            <Button
+              type="button"
+              variant={selectMode ? "secondary" : "ghost"}
+              size="icon"
+              className="relative size-8"
+              aria-label="File actions menu"
+              aria-haspopup="menu"
+              aria-expanded={mobileMenuOpen}
+              onClick={() => setMobileMenuOpen((v) => !v)}
+            >
+              <MoreVertical className="size-4" />
+              {(selectMode || copiedPaths.length > 0) && (
+                <span
+                  aria-hidden
+                  className="absolute right-1 top-1 size-1.5 rounded-full bg-amber-500"
+                />
+              )}
+            </Button>
+            {mobileMenuOpen && (
+              <div
+                role="menu"
+                className="absolute right-0 top-full z-40 mt-1 min-w-[210px] rounded-lg border border-border bg-popover p-1 shadow-lg"
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    toggleSelectMode();
+                    setMobileMenuOpen(false);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs font-medium text-foreground hover:bg-accent"
+                >
+                  <CheckSquare className="size-3.5 text-muted-foreground" />
+                  {selectMode ? "Exit select mode" : "Select files"}
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    uploadInputRef.current?.click();
+                  }}
+                  className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs font-medium text-foreground hover:bg-accent"
+                >
+                  <Upload className="size-3.5 text-muted-foreground" />
+                  Upload to {baseName(activeDir)}
+                </button>
+                <div className="my-1 h-px bg-border" role="separator" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={selectedList.length === 0 || copyMutation.isPending}
+                  onClick={() => {
+                    handleDuplicateSelected();
+                    setMobileMenuOpen(false);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs font-medium text-foreground hover:bg-accent disabled:pointer-events-none disabled:opacity-40"
+                >
+                  <CopyPlus className="size-3.5 text-muted-foreground" />
+                  Duplicate {selectedList.length > 0 ? `(${selectedList.length})` : ""}
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={selectedList.length === 0}
+                  onClick={() => {
+                    handleCopySelected();
+                    setMobileMenuOpen(false);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs font-medium text-foreground hover:bg-accent disabled:pointer-events-none disabled:opacity-40"
+                >
+                  <Copy className="size-3.5 text-muted-foreground" />
+                  Copy {selectedList.length > 0 ? `(${selectedList.length})` : ""}
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={copiedPaths.length === 0 || copyMutation.isPending}
+                  onClick={() => {
+                    handlePaste();
+                    setMobileMenuOpen(false);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs font-medium text-foreground hover:bg-accent disabled:pointer-events-none disabled:opacity-40"
+                >
+                  <ClipboardPaste className="size-3.5 text-muted-foreground" />
+                  Paste {copiedPaths.length > 0 ? `(${copiedPaths.length})` : ""}
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={selectedList.length === 0}
+                  onClick={() => {
+                    requestDelete(selectedList);
+                    setMobileMenuOpen(false);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs font-medium text-red-600 hover:bg-red-50 disabled:pointer-events-none disabled:opacity-40 dark:text-red-400 dark:hover:bg-red-950/50"
+                >
+                  <Trash2 className="size-3.5" />
+                  Delete {selectedList.length > 0 ? `(${selectedList.length})` : ""}
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Desktop controls: Select toggle, Upload, and Paste (when clipboard has items) */}
+        <div className="hidden items-center gap-1.5 md:flex">
+          <Button
+            type="button"
+            variant={selectMode ? "secondary" : "outline"}
+            size="sm"
+            aria-pressed={selectMode}
+            onClick={toggleSelectMode}
+            className="h-8 gap-1.5 px-2.5 text-xs"
+          >
+            <CheckSquare className="size-3.5" />
+            {selectMode ? `Select (${selectedList.length})` : "Select"}
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => uploadInputRef.current?.click()}
+            disabled={!!uploadStatus}
+            title={`Upload files into ${activeDir}`}
+            className="h-8 gap-1.5 px-2.5 text-xs"
+          >
+            <Upload className="size-3.5" />
+            Upload
+          </Button>
+          {copiedPaths.length > 0 && !selectMode && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={copyMutation.isPending}
+              onClick={handlePaste}
+              title={`Paste ${copiedPaths.length} item(s) into ${activeDir}`}
+              className="h-8 gap-1.5 px-2.5 text-xs"
+            >
+              <ClipboardPaste className="size-3.5" />
+              Paste ({copiedPaths.length})
+            </Button>
+          )}
+        </div>
+
         <div className="ml-auto flex w-full flex-wrap items-center gap-2 sm:w-auto">
           <div
             role="radiogroup"
@@ -698,7 +1032,7 @@ export function FilesPanel({
               All folders
             </button>
           </div>
-          <div className="relative flex-1 sm:w-56 sm:flex-initial">
+          <div className="relative flex-1 sm:w-52 sm:flex-initial">
             <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
             <Input
               value={filter}
@@ -721,6 +1055,91 @@ export function FilesPanel({
           </div>
         </div>
       </div>
+
+      {/* Desktop bulk selection toolbar when select mode is active */}
+      {selectMode && (
+        <div className="hidden flex-wrap items-center gap-2 border-b bg-muted/40 px-3.5 py-2 text-xs md:flex">
+          <span className="font-medium text-foreground">
+            {selectedList.length === 0
+              ? "Select files or empty folders"
+              : `${selectedList.length} selected`}
+          </span>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={selectedList.length === 0 || copyMutation.isPending}
+              onClick={handleDuplicateSelected}
+              className="h-7 gap-1 px-2 text-xs"
+            >
+              <CopyPlus className="size-3.5" /> Duplicate
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={selectedList.length === 0}
+              onClick={handleCopySelected}
+              className="h-7 gap-1 px-2 text-xs"
+            >
+              <Copy className="size-3.5" /> Copy
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={copiedPaths.length === 0 || copyMutation.isPending}
+              onClick={handlePaste}
+              title={`Paste into ${activeDir}`}
+              className="h-7 gap-1 px-2 text-xs"
+            >
+              <ClipboardPaste className="size-3.5" /> Paste
+              {copiedPaths.length > 0 ? ` (${copiedPaths.length})` : ""}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={selectedList.length === 0}
+              onClick={() => requestDelete(selectedList)}
+              className="h-7 gap-1 border-red-300 px-2 text-xs text-red-600 hover:bg-red-50 hover:text-red-700 dark:border-red-900/70 dark:text-red-400 dark:hover:bg-red-950/50 dark:hover:text-red-300"
+            >
+              <Trash2 className="size-3.5" /> Delete
+            </Button>
+          </div>
+          {selectedList.length > 0 && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => setSelectedPaths(new Set())}
+              className="h-7 px-2 text-xs text-muted-foreground"
+            >
+              Clear
+            </Button>
+          )}
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={toggleSelectMode}
+            className="ml-auto h-7 gap-1 px-2 text-xs text-muted-foreground"
+          >
+            <X className="size-3.5" /> Done
+          </Button>
+        </div>
+      )}
+
+      {uploadStatus && (
+        <div
+          aria-live="polite"
+          className="flex items-center gap-2 border-b bg-sky-500/10 px-4 py-2 text-xs text-sky-700 dark:text-sky-300"
+        >
+          <Upload className="size-3.5 animate-pulse" />
+          {uploadStatus}
+        </div>
+      )}
 
       {actionError && (
         <p
@@ -768,14 +1187,40 @@ export function FilesPanel({
                   ? entry.path.slice(ROOT_DIR.length)
                   : entry.path;
                 const nbt = !entry.is_dir && isNbtPath(entry.path);
+                const isChecked = selectedPaths.has(entry.path);
                 return (
                   <li
                     key={entry.path}
-                    className="flex items-center gap-3 px-4 py-2.5 transition-colors hover:bg-accent/50"
+                    className={cn(
+                      "flex items-center gap-3 px-4 py-2.5 transition-colors hover:bg-accent/50",
+                      isChecked && "bg-accent/60",
+                    )}
                   >
+                    {selectMode && (
+                      <button
+                        type="button"
+                        role="checkbox"
+                        aria-checked={isChecked}
+                        aria-label={`Select ${entry.name}`}
+                        onClick={() => toggleSelectedPath(entry.path)}
+                        className="inline-flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:text-foreground"
+                      >
+                        {isChecked ? (
+                          <span className="inline-flex size-4 items-center justify-center rounded bg-primary text-primary-foreground">
+                            <Check className="size-3" />
+                          </span>
+                        ) : (
+                          <Square className="size-4" />
+                        )}
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => {
+                        if (selectMode) {
+                          toggleSelectedPath(entry.path);
+                          return;
+                        }
                         if (entry.is_dir) {
                           jumpToDirInColumns(entry.path);
                         } else if (nbt) {
@@ -839,6 +1284,17 @@ export function FilesPanel({
                           type="button"
                           size="icon"
                           variant="ghost"
+                          className="size-7 text-muted-foreground hover:text-foreground"
+                          title={`Download ${entry.name}`}
+                          aria-label={`Download ${entry.name}`}
+                          onClick={() => void handleDownloadPath(entry.path)}
+                        >
+                          <Download className="size-3.5" />
+                        </Button>
+                        <Button
+                          type="button"
+                          size="icon"
+                          variant="ghost"
                           className="size-7 text-red-600 hover:bg-red-50 hover:text-red-700 dark:text-red-400 dark:hover:bg-red-950/50 dark:hover:text-red-300"
                           title={`Delete ${entry.name}`}
                           aria-label={`Delete ${entry.name}`}
@@ -887,8 +1343,16 @@ export function FilesPanel({
                 isMobileActive ? "flex" : "hidden md:flex",
                 columnDropActive &&
                   "bg-amber-50/70 ring-2 ring-inset ring-amber-400 dark:bg-amber-950/35",
+                uploadDropDir === `col:${dirPath}` &&
+                  "bg-sky-50/70 ring-2 ring-inset ring-sky-400 dark:bg-sky-950/35",
               )}
               onDragOver={(e) => {
+                if (isExternalFileDrag(e)) {
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = "copy";
+                  setUploadDropDir(`col:${dirPath}`);
+                  return;
+                }
                 if (canDropOn(dragFrom, dirPath)) {
                   e.preventDefault();
                   e.dataTransfer.dropEffect = "move";
@@ -898,9 +1362,18 @@ export function FilesPanel({
               onDragLeave={(e) => {
                 if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
                   if (dropTarget === `col:${dirPath}`) setDropTarget(null);
+                  if (uploadDropDir === `col:${dirPath}`) setUploadDropDir(null);
                 }
               }}
               onDrop={(e) => {
+                if (isExternalFileDrag(e)) {
+                  e.preventDefault();
+                  setUploadDropDir(null);
+                  if (e.dataTransfer.files.length > 0) {
+                    void uploadFilesToDir(e.dataTransfer.files, dirPath);
+                  }
+                  return;
+                }
                 e.preventDefault();
                 if (canDropOn(dragFrom, dirPath)) dropOnDir(dirPath);
               }}
@@ -935,11 +1408,29 @@ export function FilesPanel({
                     {headerTitle}
                   </h2>
                 </div>
-                {query?.data && (
-                  <span className="shrink-0 font-mono text-[11px] text-muted-foreground">
-                    {entries.length}
-                  </span>
-                )}
+                <div className="flex shrink-0 items-center gap-1">
+                  {idx > 0 && query?.data && query.data.length === 0 && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      className="size-7 text-red-600 hover:bg-red-50 hover:text-red-700 dark:text-red-400 dark:hover:bg-red-950/50 dark:hover:text-red-300"
+                      title={`Delete empty folder ${baseName(dirPath)}`}
+                      aria-label={`Delete empty folder ${baseName(dirPath)}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        requestDelete(dirPath);
+                      }}
+                    >
+                      <Trash2 className="size-3.5" />
+                    </Button>
+                  )}
+                  {query?.data && (
+                    <span className="font-mono text-[11px] text-muted-foreground">
+                      {entries.length}
+                    </span>
+                  )}
+                </div>
               </div>
 
               {/* Scrollable entry list */}
@@ -966,6 +1457,9 @@ export function FilesPanel({
                         ? activeChildPath === entry.path
                         : selectedFile?.path === entry.path;
                       const isFolderDrop = entry.is_dir && dropTarget === `entry:${entry.path}`;
+                      const isFolderUploadDrop =
+                        entry.is_dir && uploadDropDir === `entry:${entry.path}`;
+                      const isChecked = selectedPaths.has(entry.path);
 
                       return (
                         <li key={entry.path} className="px-1.5 py-0.5">
@@ -975,7 +1469,7 @@ export function FilesPanel({
                               else itemButtonRefs.current.delete(entry.path);
                             }}
                             type="button"
-                            draggable
+                            draggable={!selectMode}
                             onFocus={() => setFocusedCol(idx)}
                             onDragStart={(e) => {
                               e.dataTransfer.effectAllowed = "move";
@@ -988,6 +1482,13 @@ export function FilesPanel({
                               setDropTarget(null);
                             }}
                             onDragOver={(e) => {
+                              if (entry.is_dir && isExternalFileDrag(e)) {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                e.dataTransfer.dropEffect = "copy";
+                                setUploadDropDir(`entry:${entry.path}`);
+                                return;
+                              }
                               if (entry.is_dir && canDropOn(dragFrom, entry.path)) {
                                 e.preventDefault();
                                 e.stopPropagation();
@@ -998,8 +1499,18 @@ export function FilesPanel({
                             onDragLeave={(e) => {
                               e.stopPropagation();
                               if (dropTarget === `entry:${entry.path}`) setDropTarget(null);
+                              if (uploadDropDir === `entry:${entry.path}`) setUploadDropDir(null);
                             }}
                             onDrop={(e) => {
+                              if (entry.is_dir && isExternalFileDrag(e)) {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                setUploadDropDir(null);
+                                if (e.dataTransfer.files.length > 0) {
+                                  void uploadFilesToDir(e.dataTransfer.files, entry.path);
+                                }
+                                return;
+                              }
                               if (entry.is_dir && canDropOn(dragFrom, entry.path)) {
                                 e.preventDefault();
                                 e.stopPropagation();
@@ -1008,26 +1519,54 @@ export function FilesPanel({
                             }}
                             onClick={(e) => {
                               e.stopPropagation();
+                              if (selectMode) {
+                                setFocusedCol(idx);
+                                toggleSelectedPath(entry.path);
+                                return;
+                              }
                               selectEntryInColumn(idx, entry, false);
                             }}
                             onDoubleClick={() => {
+                              if (selectMode) {
+                                if (entry.is_dir) selectEntryInColumn(idx, entry, false);
+                                return;
+                              }
                               if (!entry.is_dir) openFileWithMode(entry.path, "edit");
                             }}
                             className={cn(
                               "group flex w-full items-center gap-2.5 rounded-md border px-2.5 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                              isSelected
-                                ? "border-border bg-accent text-foreground shadow-xs"
-                                : "border-transparent text-foreground/90 hover:bg-accent/60",
+                              isChecked
+                                ? "border-primary/40 bg-accent text-foreground shadow-xs"
+                                : isSelected
+                                  ? "border-border bg-accent text-foreground shadow-xs"
+                                  : "border-transparent text-foreground/90 hover:bg-accent/60",
                               isFolderDrop &&
                                 "border-amber-500 bg-amber-100/90 text-amber-950 ring-1 ring-amber-400 dark:bg-amber-950/60 dark:text-amber-100",
+                              isFolderUploadDrop &&
+                                "border-sky-500 bg-sky-100/90 text-sky-950 ring-1 ring-sky-400 dark:bg-sky-950/60 dark:text-sky-100",
                               dragFrom === entry.path && "opacity-45",
                             )}
                             title={
-                              entry.is_dir
-                                ? `${entry.path} — click to browse, drop files here to move`
-                                : `${entry.path} — click to inspect, double-click to open`
+                              selectMode
+                                ? `${entry.path} — click to toggle selection${entry.is_dir ? ", double-click to open folder" : ""}`
+                                : entry.is_dir
+                                  ? `${entry.path} — click to browse, drop files here to move or upload`
+                                  : `${entry.path} — click to inspect, double-click to open`
                             }
                           >
+                            {selectMode && (
+                              <span
+                                aria-hidden
+                                className={cn(
+                                  "inline-flex size-4 shrink-0 items-center justify-center rounded border transition-colors",
+                                  isChecked
+                                    ? "border-primary bg-primary text-primary-foreground"
+                                    : "border-muted-foreground/50 bg-background",
+                                )}
+                              >
+                                {isChecked && <Check className="size-3" />}
+                              </span>
+                            )}
                             <EntryIcon entry={entry} />
                             <div className="min-w-0 flex-1">
                               <div
@@ -1117,15 +1656,30 @@ export function FilesPanel({
                   {selectedFile.path}
                 </p>
               </div>
-              <div className="flex flex-wrap items-center justify-center gap-2">
+              <div className="flex w-full max-w-[220px] flex-col gap-2">
                 {isNbtPath(selectedFile.path) ? (
-                  <Button size="sm" onClick={() => openFileWithMode(selectedFile.path, "edit")}>
-                    <Play /> Open in NBT Editor
-                  </Button>
+                  <>
+                    <Button
+                      size="sm"
+                      className="w-full"
+                      onClick={() => openFileWithMode(selectedFile.path, "edit")}
+                    >
+                      <Play /> Open in NBT Editor
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="w-full"
+                      onClick={() => openFileWithMode(selectedFile.path, "edit", true)}
+                    >
+                      <Pencil /> Edit as text
+                    </Button>
+                  </>
                 ) : (
                   <>
                     <Button
                       size="sm"
+                      className="w-full"
                       onClick={() => openFileWithMode(selectedFile.path, "view")}
                     >
                       <Eye /> View
@@ -1133,9 +1687,17 @@ export function FilesPanel({
                     <Button
                       size="sm"
                       variant="outline"
-                      onClick={() => openFileWithMode(selectedFile.path, "edit")}
+                      className="w-full"
+                      onClick={() =>
+                        openFileWithMode(
+                          selectedFile.path,
+                          "edit",
+                          !isKnownTextPath(selectedFile.path),
+                        )
+                      }
                     >
-                      <Pencil /> Edit
+                      <Pencil />{" "}
+                      {isKnownTextPath(selectedFile.path) ? "Edit" : "Edit as text"}
                     </Button>
                   </>
                 )}
@@ -1143,8 +1705,17 @@ export function FilesPanel({
                   type="button"
                   size="sm"
                   variant="outline"
+                  className="w-full"
+                  onClick={() => void handleDownloadPath(selectedFile.path)}
+                >
+                  <Download /> Download
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
                   onClick={() => requestDelete(selectedFile.path)}
-                  className="border-red-300 text-red-600 hover:bg-red-50 hover:text-red-700 dark:border-red-900/70 dark:text-red-400 dark:hover:bg-red-950/50 dark:hover:text-red-300"
+                  className="w-full border-red-300 text-red-600 hover:bg-red-50 hover:text-red-700 dark:border-red-900/70 dark:text-red-400 dark:hover:bg-red-950/50 dark:hover:text-red-300"
                 >
                   <Trash2 /> Delete
                 </Button>
@@ -1185,12 +1756,17 @@ export function FilesPanel({
 function BinaryFileView({
   file,
   onBack,
+  onEditAsText,
+  onDownload,
   onDelete,
 }: {
   file: FileContent;
   onBack: () => void;
+  onEditAsText?: () => void;
+  onDownload?: () => void;
   onDelete?: () => void;
 }) {
+  const tooLargeForText = file.size_bytes > 1_048_576;
   const rows: Array<[string, string]> = [
     ["Type", typeLabel(file.path, false)],
     ["Size", formatBytes(file.size_bytes)],
@@ -1199,13 +1775,35 @@ function BinaryFileView({
   ];
   return (
     <div className="rounded-xl border bg-card">
-      <div className="flex items-center gap-3 border-b px-4 py-3">
+      <div className="flex flex-wrap items-center gap-2 border-b px-4 py-3">
         <Button variant="outline" size="sm" onClick={onBack}>
           <ArrowLeft /> Back to Files
         </Button>
         <span className="min-w-0 flex-1 truncate font-mono text-sm font-medium">
           {baseName(file.path)}
         </span>
+        {onEditAsText && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={tooLargeForText}
+            title={
+              tooLargeForText
+                ? "File exceeds 1 MiB text editor limit"
+                : "Open this file in the plain text editor"
+            }
+            onClick={onEditAsText}
+            className="shrink-0"
+          >
+            <Pencil /> Edit as text
+          </Button>
+        )}
+        {onDownload && (
+          <Button type="button" variant="outline" size="sm" onClick={onDownload} className="shrink-0">
+            <Download /> Download
+          </Button>
+        )}
         {onDelete && (
           <Button
             type="button"
@@ -1220,10 +1818,17 @@ function BinaryFileView({
       </div>
       <div className="flex flex-col items-center gap-3 p-10 text-center">
         <FileArchive className="size-12 text-muted-foreground/40" />
-        <p className="text-sm font-medium text-foreground">Binary file — no text preview.</p>
+        <p className="text-sm font-medium text-foreground">Binary or unrecognized file — no automatic preview.</p>
         <p className="max-w-md text-xs leading-5 text-muted-foreground">
-          This is not a text or NBT file, so there is nothing to edit here.
+          {tooLargeForText
+            ? "This file is larger than 1 MiB, so it cannot be opened in the text editor. You can still download it."
+            : "If this file actually contains plain text, you can force-open it in the text editor."}
         </p>
+        {onEditAsText && !tooLargeForText && (
+          <Button type="button" variant="outline" size="sm" onClick={onEditAsText}>
+            <Pencil /> Edit as text
+          </Button>
+        )}
       </div>
       <dl className="mx-auto w-full max-w-md space-y-2 px-6 pb-8">
         {rows.map(([label, value]) => (

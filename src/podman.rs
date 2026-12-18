@@ -54,15 +54,24 @@ pub trait PodmanClient: Send + Sync {
         path: &str,
         recursive: bool,
     ) -> Result<Vec<FileEntryDto>, ApiError>;
-    /// Read a file inside /data (binary files return metadata only, except NBT files which include base64 bytes).
-    async fn read_file(&self, id: &str, path: &str) -> Result<FileContentDto, ApiError>;
+    /// Read a file inside /data (binary files return metadata only, except NBT files which include base64 bytes; `force_text` bypasses extension/NUL detection up to `MAX_TEXT_FILE_BYTES`).
+    async fn read_file(
+        &self,
+        id: &str,
+        path: &str,
+        force_text: bool,
+    ) -> Result<FileContentDto, ApiError>;
+    /// Read raw bytes of a file inside /data for download.
+    async fn read_file_raw(&self, id: &str, path: &str) -> Result<Vec<u8>, ApiError>;
     /// Write a text file inside /data, creating parent directories.
     async fn write_file(&self, id: &str, path: &str, content: &str) -> Result<(), ApiError>;
-    /// Write raw binary bytes inside /data (used for NBT files), creating parent directories.
+    /// Write raw binary bytes inside /data (used for NBT files and uploads), creating parent directories.
     async fn write_file_bytes(&self, id: &str, path: &str, bytes: &[u8]) -> Result<(), ApiError>;
     /// Move a file/dir inside /data into another directory (drag between columns).
     async fn move_file(&self, id: &str, from: &str, dest_dir: &str) -> Result<(), ApiError>;
-    /// Delete a file (not a directory) inside /data. Symlinks are
+    /// Copy a file/dir inside /data into another directory (auto-renaming on collision).
+    async fn copy_file(&self, id: &str, from: &str, dest_dir: &str) -> Result<String, ApiError>;
+    /// Delete a file or empty directory inside /data. Symlinks are
     /// removed as links; their targets are never touched.
     async fn delete_file(&self, id: &str, path: &str) -> Result<(), ApiError>;
     /// Tail/follow container logs as demuxed lines.
@@ -204,6 +213,23 @@ fn parent_of(path: &str) -> &str {
 
 fn base_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
+}
+
+fn copy_candidate_name(name: &str, is_dir: bool, n: usize) -> String {
+    let suffix = if n == 1 {
+        " (copy)".to_string()
+    } else {
+        format!(" (copy {n})")
+    };
+    if is_dir {
+        return format!("{name}{suffix}");
+    }
+    if let Some(dot) = name.rfind('.') {
+        if dot > 0 {
+            return format!("{}{suffix}{}", &name[..dot], &name[dot..]);
+        }
+    }
+    format!("{name}{suffix}")
 }
 
 fn log_output_to_line(out: LogOutput) -> LogLine {
@@ -488,7 +514,12 @@ impl PodmanClient for BollardPodman {
         Ok(entries)
     }
 
-    async fn read_file(&self, id: &str, path: &str) -> Result<FileContentDto, ApiError> {
+    async fn read_file(
+        &self,
+        id: &str,
+        path: &str,
+        force_text: bool,
+    ) -> Result<FileContentDto, ApiError> {
         let path = validate_data_path(path)?;
         let is_dir = self
             .exec_inner(id, &["test".into(), "-d".into(), path.clone()], None)
@@ -517,6 +548,27 @@ impl PodmanClient for BollardPodman {
             size_bytes,
             modified_epoch,
         };
+        if force_text {
+            if size_bytes > MAX_TEXT_FILE_BYTES as i64 {
+                return Err(ApiError::BadRequest(format!(
+                    "file too large to edit as text (max {MAX_TEXT_FILE_BYTES} bytes)"
+                )));
+            }
+            let r = self
+                .exec_inner(id, &["cat".into(), path.clone()], None)
+                .await?;
+            if r.exit_code != Some(0) {
+                return Err(exec_failure(&r, &format!("reading {path}")));
+            }
+            return Ok(FileContentDto {
+                path,
+                binary: false,
+                content: Some(r.stdout),
+                content_base64: None,
+                size_bytes,
+                modified_epoch,
+            });
+        }
         if is_nbt_path(&path) && size_bytes <= MAX_NBT_FILE_BYTES as i64 {
             let b64_r = self
                 .exec_inner(id, &["base64".into(), path.clone()], None)
@@ -557,6 +609,44 @@ impl PodmanClient for BollardPodman {
         }
     }
 
+    async fn read_file_raw(&self, id: &str, path: &str) -> Result<Vec<u8>, ApiError> {
+        let path = validate_data_path(path)?;
+        let is_dir = self
+            .exec_inner(id, &["test".into(), "-d".into(), path.clone()], None)
+            .await?;
+        if is_dir.exit_code == Some(0) {
+            return Err(ApiError::BadRequest(format!("is a directory: {path}")));
+        }
+        let stat_r = self
+            .exec_inner(
+                id,
+                &["stat".into(), "-c".into(), "%s".into(), path.clone()],
+                None,
+            )
+            .await?;
+        if stat_r.exit_code != Some(0) {
+            return Err(exec_failure(&stat_r, &format!("reading {path}")));
+        }
+        let size_bytes: u64 = stat_r.stdout.trim().parse().unwrap_or(0);
+        if size_bytes > MAX_DOWNLOAD_FILE_BYTES {
+            return Err(ApiError::BadRequest(format!(
+                "file too large to download here (max {MAX_DOWNLOAD_FILE_BYTES} bytes)"
+            )));
+        }
+        let b64_r = self
+            .exec_inner(id, &["base64".into(), path.clone()], None)
+            .await?;
+        if b64_r.exit_code != Some(0) {
+            return Err(exec_failure(&b64_r, &format!("reading {path}")));
+        }
+        let cleaned: String = b64_r
+            .stdout
+            .chars()
+            .filter(|c| !c.is_ascii_whitespace())
+            .collect();
+        base64_decode(&cleaned)
+    }
+
     async fn write_file(&self, id: &str, path: &str, content: &str) -> Result<(), ApiError> {
         if content.len() as u64 > MAX_TEXT_FILE_BYTES {
             return Err(ApiError::BadRequest(format!(
@@ -568,10 +658,10 @@ impl PodmanClient for BollardPodman {
     }
 
     async fn write_file_bytes(&self, id: &str, path: &str, bytes: &[u8]) -> Result<(), ApiError> {
-        if bytes.len() as u64 > MAX_NBT_FILE_BYTES {
+        if bytes.len() as u64 > MAX_UPLOAD_FILE_BYTES {
             return Err(ApiError::BadRequest(format!(
                 "file too large to write here (max {} bytes)",
-                MAX_NBT_FILE_BYTES
+                MAX_UPLOAD_FILE_BYTES
             )));
         }
         let path = validate_data_path(path)?;
@@ -632,6 +722,68 @@ impl PodmanClient for BollardPodman {
         Ok(())
     }
 
+    async fn copy_file(&self, id: &str, from: &str, dest_dir: &str) -> Result<String, ApiError> {
+        let from = validate_data_path(from)?;
+        let dest_dir = validate_data_path(dest_dir)?;
+        if from == "/data" {
+            return Err(ApiError::BadRequest("cannot copy /data itself".into()));
+        }
+        if dest_dir == from || dest_dir.starts_with(&format!("{from}/")) {
+            return Err(ApiError::BadRequest(
+                "cannot copy a folder into itself".into(),
+            ));
+        }
+        let exists = self
+            .exec_inner(id, &["test".into(), "-e".into(), from.clone()], None)
+            .await?;
+        if exists.exit_code != Some(0) {
+            return Err(ApiError::NotFound(format!("no such file: {from}")));
+        }
+        let is_dir = self
+            .exec_inner(id, &["test".into(), "-d".into(), from.clone()], None)
+            .await?
+            .exit_code
+            == Some(0);
+        self.exec_ok(
+            id,
+            &["mkdir".into(), "-p".into(), dest_dir.clone()],
+            &format!("creating destination {dest_dir}"),
+        )
+        .await?;
+
+        let orig_name = base_name(&from);
+        let mut target = format!("{dest_dir}/{orig_name}");
+        let mut n = 1usize;
+        loop {
+            let clash = self
+                .exec_inner(id, &["test".into(), "-e".into(), target.clone()], None)
+                .await?;
+            if clash.exit_code != Some(0) {
+                break;
+            }
+            target = format!("{dest_dir}/{}", copy_candidate_name(orig_name, is_dir, n));
+            n += 1;
+            if n > 999 {
+                return Err(ApiError::Conflict(format!(
+                    "too many copies of {orig_name} in {dest_dir}"
+                )));
+            }
+        }
+        self.exec_ok(
+            id,
+            &[
+                "cp".into(),
+                "-a".into(),
+                "--".into(),
+                from.clone(),
+                target.clone(),
+            ],
+            &format!("copying {from} to {target}"),
+        )
+        .await?;
+        Ok(target)
+    }
+
     async fn delete_file(&self, id: &str, path: &str) -> Result<(), ApiError> {
         let path = validate_data_path(path)?;
         if path == "/data" {
@@ -656,9 +808,15 @@ impl PodmanClient for BollardPodman {
                 .exec_inner(id, &["test".into(), "-d".into(), path.clone()], None)
                 .await?;
             if is_dir.exit_code == Some(0) {
-                return Err(ApiError::BadRequest(format!(
-                    "cannot delete directory: {path}"
-                )));
+                let r = self
+                    .exec_inner(id, &["rmdir".into(), "--".into(), path.clone()], None)
+                    .await?;
+                if r.exit_code != Some(0) {
+                    return Err(ApiError::BadRequest(format!(
+                        "directory is not empty: {path}"
+                    )));
+                }
+                return Ok(());
             }
         }
         self.exec_ok(
@@ -1163,7 +1321,12 @@ impl PodmanClient for MockPodman {
         Ok(entries)
     }
 
-    async fn read_file(&self, id: &str, path: &str) -> Result<FileContentDto, ApiError> {
+    async fn read_file(
+        &self,
+        id: &str,
+        path: &str,
+        force_text: bool,
+    ) -> Result<FileContentDto, ApiError> {
         self.inspect_container(id).await?;
         let path = validate_data_path(path)?;
         let st = self.state.lock().unwrap();
@@ -1175,6 +1338,21 @@ impl PodmanClient for MockPodman {
             .get(&path)
             .cloned()
             .ok_or_else(|| ApiError::NotFound(format!("no such file: {path}")))?;
+        if force_text {
+            if bytes.len() as u64 > MAX_TEXT_FILE_BYTES {
+                return Err(ApiError::BadRequest(format!(
+                    "file too large to edit as text (max {MAX_TEXT_FILE_BYTES} bytes)"
+                )));
+            }
+            return Ok(FileContentDto {
+                path,
+                binary: false,
+                content: Some(String::from_utf8_lossy(&bytes).into_owned()),
+                content_base64: None,
+                size_bytes: bytes.len() as i64,
+                modified_epoch: Some(1_700_000_000),
+            });
+        }
         let nbt = is_nbt_path(&path);
         let binary = nbt || is_binary_path(&path) || bytes.contains(&0);
         let content_base64 = nbt.then(|| base64_encode(&bytes));
@@ -1187,6 +1365,19 @@ impl PodmanClient for MockPodman {
             size_bytes: bytes.len() as i64,
             modified_epoch: Some(1_700_000_000),
         })
+    }
+
+    async fn read_file_raw(&self, id: &str, path: &str) -> Result<Vec<u8>, ApiError> {
+        self.inspect_container(id).await?;
+        let path = validate_data_path(path)?;
+        let st = self.state.lock().unwrap();
+        if st.dirs.contains(&path) {
+            return Err(ApiError::BadRequest(format!("is a directory: {path}")));
+        }
+        st.files
+            .get(&path)
+            .cloned()
+            .ok_or_else(|| ApiError::NotFound(format!("no such file: {path}")))
     }
 
     async fn write_file(&self, id: &str, path: &str, content: &str) -> Result<(), ApiError> {
@@ -1259,6 +1450,59 @@ impl PodmanClient for MockPodman {
         Err(ApiError::NotFound(format!("no such file: {from}")))
     }
 
+    async fn copy_file(&self, id: &str, from: &str, dest_dir: &str) -> Result<String, ApiError> {
+        self.inspect_container(id).await?;
+        let from = validate_data_path(from)?;
+        let dest_dir = validate_data_path(dest_dir)?;
+        if from == "/data" {
+            return Err(ApiError::BadRequest("cannot copy /data itself".into()));
+        }
+        if dest_dir == from || dest_dir.starts_with(&format!("{from}/")) {
+            return Err(ApiError::BadRequest(
+                "cannot copy a folder into itself".into(),
+            ));
+        }
+        let mut st = self.state.lock().unwrap();
+        let is_file = st.files.contains_key(&from);
+        let is_dir = st.dirs.contains(&from);
+        if !is_file && !is_dir {
+            return Err(ApiError::NotFound(format!("no such file: {from}")));
+        }
+        st.dirs.insert(dest_dir.clone());
+        let orig_name = base_name(&from);
+        let mut target = format!("{dest_dir}/{orig_name}");
+        let mut n = 1usize;
+        while st.files.contains_key(&target) || st.dirs.contains(&target) {
+            target = format!("{dest_dir}/{}", copy_candidate_name(orig_name, is_dir, n));
+            n += 1;
+        }
+        if is_file {
+            let content = st.files.get(&from).cloned().unwrap();
+            st.files.insert(target.clone(), content);
+            return Ok(target);
+        }
+        let prefix = format!("{from}/");
+        let dirs: Vec<String> = st
+            .dirs
+            .iter()
+            .filter(|d| d.as_str() == from || d.starts_with(&prefix))
+            .cloned()
+            .collect();
+        for d in dirs {
+            st.dirs.insert(format!("{target}{}", &d[from.len()..]));
+        }
+        let files: Vec<(String, Vec<u8>)> = st
+            .files
+            .iter()
+            .filter(|(f, _)| f.starts_with(&prefix))
+            .map(|(f, b)| (f.clone(), b.clone()))
+            .collect();
+        for (f, b) in files {
+            st.files.insert(format!("{target}{}", &f[from.len()..]), b);
+        }
+        Ok(target)
+    }
+
     async fn delete_file(&self, id: &str, path: &str) -> Result<(), ApiError> {
         self.inspect_container(id).await?;
         let path = validate_data_path(path)?;
@@ -1267,9 +1511,16 @@ impl PodmanClient for MockPodman {
         }
         let mut st = self.state.lock().unwrap();
         if st.dirs.contains(&path) {
-            return Err(ApiError::BadRequest(format!(
-                "cannot delete directory: {path}"
-            )));
+            let prefix = format!("{path}/");
+            let has_children = st.files.keys().any(|f| f.starts_with(&prefix))
+                || st.dirs.iter().any(|d| d.starts_with(&prefix));
+            if has_children {
+                return Err(ApiError::BadRequest(format!(
+                    "directory is not empty: {path}"
+                )));
+            }
+            st.dirs.remove(&path);
+            return Ok(());
         }
         if st.files.remove(&path).is_none() {
             return Err(ApiError::NotFound(format!("no such file: {path}")));
@@ -1361,14 +1612,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rejects_directory_and_data_root() {
+    async fn rejects_nonempty_directory_and_data_root_but_deletes_empty_dir() {
         let mock = mock();
-        for path in ["/data/testdir", "/data", "/data/"] {
+        mock.write_file("minecraft", "/data/nonempty/a.txt", "hi")
+            .await
+            .unwrap();
+        for path in ["/data/nonempty", "/data", "/data/"] {
             let err = mock.delete_file("minecraft", path).await.unwrap_err();
             assert!(matches!(err, ApiError::BadRequest(_)), "{path}: {err:?}");
         }
-        // The directory survives the rejected deletes.
-        assert!(mock.state.lock().unwrap().dirs.contains("/data/testdir"));
+        assert!(mock.state.lock().unwrap().dirs.contains("/data/nonempty"));
+
+        // Empty directory succeeds.
+        mock.delete_file("minecraft", "/data/testdir").await.unwrap();
+        assert!(!mock.state.lock().unwrap().dirs.contains("/data/testdir"));
     }
 
     #[tokio::test]

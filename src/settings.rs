@@ -1,7 +1,8 @@
-//! Server-side persistence for panel UI settings (branding, theme).
+//! Server-side persistence for panel branding settings.
 //!
 //! Stored as a single JSON file on disk (see `Config::settings_file`) and
-//! served via `GET`/`PUT /api/settings`.
+//! served via `GET`/`PUT /api/settings`. Theme preference is saved client-side
+//! per browser.
 
 use crate::error::ApiError;
 use serde::{Deserialize, Serialize};
@@ -10,7 +11,6 @@ use tokio::sync::RwLock;
 
 const DEFAULT_HEADING_MODE: &str = "text";
 const DEFAULT_HEADING_TEXT: &str = "Masafumi MC";
-const DEFAULT_THEME: &str = "light";
 
 /// Max length of `headingText` in bytes.
 const MAX_HEADING_TEXT_BYTES: usize = 200;
@@ -26,10 +26,6 @@ fn default_heading_text() -> String {
     DEFAULT_HEADING_TEXT.to_string()
 }
 
-fn default_theme() -> String {
-    DEFAULT_THEME.to_string()
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PanelSettings {
@@ -39,8 +35,6 @@ pub struct PanelSettings {
     pub heading_text: String,
     #[serde(default)]
     pub heading_image: String,
-    #[serde(default = "default_theme")]
-    pub theme: String,
 }
 
 impl Default for PanelSettings {
@@ -49,7 +43,6 @@ impl Default for PanelSettings {
             heading_mode: default_heading_mode(),
             heading_text: default_heading_text(),
             heading_image: String::new(),
-            theme: default_theme(),
         }
     }
 }
@@ -59,17 +52,10 @@ impl PanelSettings {
         matches!(mode, "none" | "text" | "image")
     }
 
-    fn is_valid_theme(theme: &str) -> bool {
-        matches!(theme, "light" | "dark" | "system")
-    }
-
     /// Normalize loaded settings so corrupt/stale values fall back safely.
     fn sanitize(mut self) -> Self {
         if !Self::is_valid_heading_mode(&self.heading_mode) {
             self.heading_mode = default_heading_mode();
-        }
-        if !Self::is_valid_theme(&self.theme) {
-            self.theme = default_theme();
         }
         if self.heading_text.len() > MAX_HEADING_TEXT_BYTES {
             self.heading_text = default_heading_text();
@@ -86,12 +72,6 @@ impl PanelSettings {
             return Err(ApiError::BadRequest(format!(
                 "invalid headingMode '{}': expected none, text, or image",
                 self.heading_mode
-            )));
-        }
-        if !Self::is_valid_theme(&self.theme) {
-            return Err(ApiError::BadRequest(format!(
-                "invalid theme '{}': expected light, dark, or system",
-                self.theme
             )));
         }
         if self.heading_text.len() > MAX_HEADING_TEXT_BYTES {
@@ -227,7 +207,6 @@ mod tests {
             heading_mode: "image".into(),
             heading_text: "My Server".into(),
             heading_image: "data:image/png;base64,iVBORw0KGgo=".into(),
-            theme: "dark".into(),
         };
         let saved = store.set(updated.clone()).await.unwrap();
         assert_eq!(saved, updated);
@@ -249,12 +228,6 @@ mod tests {
             ..Default::default()
         };
         assert!(store.set(bad_mode).await.is_err());
-
-        let bad_theme = PanelSettings {
-            theme: "neon".into(),
-            ..Default::default()
-        };
-        assert!(store.set(bad_theme).await.is_err());
 
         let long_text = PanelSettings {
             heading_text: "x".repeat(MAX_HEADING_TEXT_BYTES + 1),

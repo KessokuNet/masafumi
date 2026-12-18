@@ -281,6 +281,8 @@ export function highlightLines(path: string, content: string): HighlightToken[][
   return lines.map((line) => {
     switch (ext) {
       case "json":
+      case "jsonc":
+      case "json5":
         return highlightJsonLine(line);
       case "yaml":
       case "yml":

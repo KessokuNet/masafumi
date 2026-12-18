@@ -5,10 +5,13 @@ import { api } from "./api";
 export type PanelHeadingMode = "none" | "text" | "image";
 export type ThemeMode = "light" | "dark" | "system";
 
-export interface PanelSettings {
+export interface ServerPanelSettings {
   headingMode: PanelHeadingMode;
   headingText: string;
   headingImage: string;
+}
+
+export interface PanelSettings extends ServerPanelSettings {
   theme: ThemeMode;
 }
 
@@ -18,6 +21,7 @@ export interface EditorSettings {
   fontSize: number;
 }
 
+const THEME_KEY = "masafumi.theme.v1";
 const EDITOR_SETTINGS_KEY = "masafumi.editor.v1";
 
 export const DEFAULT_PANEL_SETTINGS: PanelSettings = {
@@ -45,21 +49,49 @@ function readJson<T>(key: string, fallback: T): T {
   }
 }
 
-function normalizePanelSettings(s: Partial<PanelSettings> | null | undefined): PanelSettings {
+function normalizeServerSettings(
+  s: Partial<ServerPanelSettings> | null | undefined,
+): ServerPanelSettings {
   const mode: PanelHeadingMode =
     s?.headingMode === "none" || s?.headingMode === "text" || s?.headingMode === "image"
       ? s.headingMode
       : DEFAULT_PANEL_SETTINGS.headingMode;
-  const theme: ThemeMode =
-    s?.theme === "light" || s?.theme === "dark" || s?.theme === "system"
-      ? s.theme
-      : DEFAULT_PANEL_SETTINGS.theme;
   return {
     headingMode: mode,
     headingText:
       typeof s?.headingText === "string" ? s.headingText : DEFAULT_PANEL_SETTINGS.headingText,
     headingImage: typeof s?.headingImage === "string" ? s.headingImage : "",
-    theme,
+  };
+}
+
+function normalizeTheme(value: unknown): ThemeMode {
+  return value === "light" || value === "dark" || value === "system"
+    ? value
+    : DEFAULT_PANEL_SETTINGS.theme;
+}
+
+export function loadClientTheme(): ThemeMode {
+  if (typeof window === "undefined") return DEFAULT_PANEL_SETTINGS.theme;
+  try {
+    return normalizeTheme(window.localStorage.getItem(THEME_KEY));
+  } catch {
+    return DEFAULT_PANEL_SETTINGS.theme;
+  }
+}
+
+export function saveClientTheme(theme: ThemeMode): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(THEME_KEY, theme);
+  } catch {
+    // Ignore storage failures.
+  }
+}
+
+function normalizePanelSettings(s: Partial<PanelSettings> | null | undefined): PanelSettings {
+  return {
+    ...normalizeServerSettings(s),
+    theme: normalizeTheme(s?.theme),
   };
 }
 
@@ -88,8 +120,11 @@ export interface PanelSettingsStatus {
 const SAVE_DEBOUNCE_MS = 250;
 
 export function usePanelSettings() {
-  const [settings, setSettings] = useState<PanelSettings>(() => ({ ...DEFAULT_PANEL_SETTINGS }));
-  const [isDark, setIsDark] = useState<boolean>(() => resolveIsDark(DEFAULT_PANEL_SETTINGS.theme));
+  const [settings, setSettings] = useState<PanelSettings>(() => ({
+    ...DEFAULT_PANEL_SETTINGS,
+    theme: loadClientTheme(),
+  }));
+  const [isDark, setIsDark] = useState<boolean>(() => resolveIsDark(settings.theme));
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
 
@@ -97,18 +132,23 @@ export function usePanelSettings() {
   settingsRef.current = settings;
   const revisionRef = useRef(0);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const pendingSaveRef = useRef<{ rev: number; next: PanelSettings } | null>(null);
+  const pendingSaveRef = useRef<{ rev: number; next: ServerPanelSettings } | null>(null);
 
-  // Load authoritative settings from the server on mount.
+  // Load authoritative branding settings from the server on mount.
+  // Theme is stored per-client in localStorage and is never overwritten by the server.
   useEffect(() => {
     let cancelled = false;
     api
       .settings()
       .then((remote) => {
         if (cancelled || revisionRef.current > 0) return;
-        const normalized = normalizePanelSettings(remote);
-        settingsRef.current = normalized;
-        setSettings(normalized);
+        const branding = normalizeServerSettings(remote);
+        const merged: PanelSettings = {
+          ...branding,
+          theme: settingsRef.current.theme,
+        };
+        settingsRef.current = merged;
+        setSettings(merged);
       })
       .catch(() => {
         // Keep defaults if the server is temporarily unreachable.
@@ -131,9 +171,13 @@ export function usePanelSettings() {
       .updateSettings(next, { keepalive })
       .then((saved) => {
         if (revisionRef.current !== rev) return;
-        const normalized = normalizePanelSettings(saved);
-        settingsRef.current = normalized;
-        setSettings(normalized);
+        const branding = normalizeServerSettings(saved);
+        const merged: PanelSettings = {
+          ...branding,
+          theme: settingsRef.current.theme,
+        };
+        settingsRef.current = merged;
+        setSettings(merged);
         setSaving(false);
         setSaveError(null);
       })
@@ -160,11 +204,27 @@ export function usePanelSettings() {
       const next = normalizePanelSettings(
         typeof patch === "function" ? patch(prev) : { ...prev, ...patch },
       );
+      const themeChanged = next.theme !== prev.theme;
+      const brandingChanged =
+        next.headingMode !== prev.headingMode ||
+        next.headingText !== prev.headingText ||
+        next.headingImage !== prev.headingImage;
+
       settingsRef.current = next;
       setSettings(next);
 
+      if (themeChanged) {
+        saveClientTheme(next.theme);
+      }
+      if (!brandingChanged) return;
+
+      const branding: ServerPanelSettings = {
+        headingMode: next.headingMode,
+        headingText: next.headingText,
+        headingImage: next.headingImage,
+      };
       const rev = ++revisionRef.current;
-      pendingSaveRef.current = { rev, next };
+      pendingSaveRef.current = { rev, next: branding };
       setSaving(true);
       setSaveError(null);
 
@@ -183,6 +243,19 @@ export function usePanelSettings() {
     return () => mq.removeEventListener("change", onChange);
   }, [settings.theme]);
 
+  // Keep client-side theme synced across tabs in the same browser.
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === THEME_KEY) {
+        const nextTheme = loadClientTheme();
+        const merged: PanelSettings = { ...settingsRef.current, theme: nextTheme };
+        settingsRef.current = merged;
+        setSettings(merged);
+      }
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, []);
 
   return [settings, updateSettings, isDark, { saving, saveError }] as const;
 }

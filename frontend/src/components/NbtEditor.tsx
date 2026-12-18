@@ -5,7 +5,9 @@ import {
   ChevronRight,
   Clipboard,
   Copy,
+  FileCode2,
   HelpCircle,
+  List,
   Pencil,
   RotateCcw,
   Save,
@@ -19,7 +21,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { api, type FileContent } from "@/lib/api";
-import { baseName, parentOf } from "@/lib/files";
+import { baseName, parentOf, triggerBlobDownload } from "@/lib/files";
 import {
   base64ToBytes,
   bytesToBase64,
@@ -313,6 +315,183 @@ function MenuItem({
   );
 }
 
+function isLongScalarOrArray(tag: NbtTag): boolean {
+  if (tag.type === "string") {
+    return tag.value.length >= 40 || tag.value.includes("\n");
+  }
+  if (tag.type === "byteArray" || tag.type === "intArray" || tag.type === "longArray") {
+    return tag.value.length >= 8 || tag.value.join(", ").length >= 40;
+  }
+  return false;
+}
+
+function isStringOnlyList(tag: NbtTag): tag is Extract<NbtTag, { type: "list" }> {
+  return (
+    tag.type === "list" &&
+    tag.value.length > 0 &&
+    (tag.elementType === "string" || tag.value.every((t) => t.type === "string"))
+  );
+}
+
+function isLongStringList(tag: NbtTag): boolean {
+  if (!isStringOnlyList(tag)) return false;
+  if (tag.value.length >= 4) return true;
+  let total = 0;
+  for (const item of tag.value) {
+    if (item.type === "string") total += item.value.length;
+    if (total >= 48) return true;
+  }
+  return false;
+}
+
+function StringListBoxEditor({
+  tag,
+  onCommit,
+  onCancel,
+}: {
+  tag: Extract<NbtTag, { type: "list" }>;
+  onCommit: (nextTag: NbtTag) => void;
+  onCancel: () => void;
+}) {
+  const strings = tag.value.map((t) => (t.type === "string" ? t.value : ""));
+  const hasNewlines = strings.some((s) => s.includes("\n"));
+  const [format, setFormat] = useState<"lines" | "json">(hasNewlines ? "json" : "lines");
+  const [draft, setDraft] = useState(() =>
+    hasNewlines ? JSON.stringify(strings, null, 2) : strings.join("\n"),
+  );
+  const [error, setError] = useState<string | null>(null);
+
+  const switchFormat = (next: "lines" | "json") => {
+    if (next === format) return;
+    setError(null);
+    if (next === "json") {
+      const items = draft === "" ? [] : draft.split("\n");
+      setDraft(JSON.stringify(items, null, 2));
+      setFormat("json");
+    } else {
+      try {
+        const parsed = JSON.parse(draft);
+        if (!Array.isArray(parsed) || !parsed.every((v) => typeof v === "string")) {
+          setError("JSON must be an array of strings to switch to line mode.");
+          return;
+        }
+        setDraft(parsed.join("\n"));
+        setFormat("lines");
+      } catch {
+        setError("Fix JSON syntax before switching to line mode.");
+      }
+    }
+  };
+
+  const apply = () => {
+    setError(null);
+    let items: string[];
+    if (format === "json") {
+      try {
+        const parsed = JSON.parse(draft);
+        if (!Array.isArray(parsed) || !parsed.every((v) => typeof v === "string")) {
+          setError("Expected a JSON array of strings, e.g. [\"a\", \"b\"].");
+          return;
+        }
+        items = parsed;
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Invalid JSON.");
+        return;
+      }
+    } else {
+      items = draft === "" ? [] : draft.split("\n");
+    }
+    if (items.length === 0) {
+      onCommit({ type: "list", elementType: "end", value: [] });
+    } else {
+      onCommit({
+        type: "list",
+        elementType: "string",
+        value: items.map((s) => ({ type: "string", value: s })),
+      });
+    }
+  };
+
+  const lineCount = draft === "" ? 0 : draft.split("\n").length;
+
+  return (
+    <div
+      onClick={(e) => e.stopPropagation()}
+      onKeyDown={(e) => e.stopPropagation()}
+      className="my-1.5 mr-3 rounded-lg border border-border bg-muted/40 p-3 shadow-xs"
+    >
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 text-xs text-muted-foreground">
+          <span className="font-medium text-foreground">String list box</span>
+          <span>
+            {format === "lines" ? `${lineCount} ${lineCount === 1 ? "entry" : "entries"} (one per line)` : "JSON string array"}
+          </span>
+        </div>
+        <div className="inline-grid grid-cols-2 rounded-md border border-border bg-muted p-0.5 text-[11px]">
+          <button
+            type="button"
+            onClick={() => switchFormat("lines")}
+            className={cn(
+              "rounded px-2 py-0.5 font-medium transition-colors",
+              format === "lines" ? "bg-card text-foreground shadow-xs" : "text-muted-foreground",
+            )}
+          >
+            Lines
+          </button>
+          <button
+            type="button"
+            onClick={() => switchFormat("json")}
+            className={cn(
+              "rounded px-2 py-0.5 font-medium transition-colors",
+              format === "json" ? "bg-card text-foreground shadow-xs" : "text-muted-foreground",
+            )}
+          >
+            JSON
+          </button>
+        </div>
+      </div>
+      <textarea
+        value={draft}
+        onChange={(e) => {
+          setDraft(e.target.value);
+          if (error) setError(null);
+        }}
+        onKeyDown={(e) => {
+          e.stopPropagation();
+          if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+            e.preventDefault();
+            apply();
+          } else if (e.key === "Escape") {
+            e.preventDefault();
+            onCancel();
+          }
+        }}
+        rows={Math.min(14, Math.max(4, lineCount + 1))}
+        spellCheck={false}
+        autoFocus
+        aria-label="Edit string list entries"
+        className="w-full resize-y rounded-md border border-input bg-background p-2 font-mono text-xs leading-5 text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+      />
+      {error && (
+        <p role="alert" className="mt-1.5 text-xs text-destructive">
+          {error}
+        </p>
+      )}
+      <div className="mt-2 flex items-center justify-between gap-2">
+        <span className="text-[11px] text-muted-foreground">Ctrl+Enter to apply · Esc to cancel</span>
+        <div className="flex items-center gap-1.5">
+          <Button type="button" variant="outline" size="sm" className="h-7 text-xs" onClick={onCancel}>
+            Cancel
+          </Button>
+          <Button type="button" size="sm" className="h-7 text-xs" onClick={apply}>
+            Apply
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function InlineValueInput({
   tag,
   onCommit,
@@ -389,12 +568,14 @@ export function NbtEditor({
   onExit,
   onSaved,
   onOpenPath,
+  onEditAsText,
 }: {
   containerId: string;
   file: FileContent;
   onExit: () => void;
   onSaved: () => void;
   onOpenPath: (path: string) => void;
+  onEditAsText?: () => void;
 }) {
   const queryClient = useQueryClient();
   const [doc, setDoc] = useState<NbtDocument | null>(null);
@@ -410,6 +591,14 @@ export function NbtEditor({
   const [openMenu, setOpenMenu] = useState<OpenMenu>(null);
   const [renamingKey, setRenamingKey] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
+  const [boxEditListKey, setBoxEditListKey] = useState<string | null>(null);
+  const [rawEditModal, setRawEditModal] = useState<{
+    path: PathSegment[];
+    label: string;
+    tag: NbtTag;
+  } | null>(null);
+  const [rawEditDraft, setRawEditDraft] = useState("");
+  const [rawEditError, setRawEditError] = useState<string | null>(null);
   const [addModal, setAddModal] = useState<{
     parentPath: PathSegment[];
     parentIsList: boolean;
@@ -1137,6 +1326,24 @@ export function NbtEditor({
                   disabled={reloading}
                   onClick={() => void reloadFromDisk()}
                 />
+                <MenuItem
+                  label="Download to Disk"
+                  disabled={!doc}
+                  onClick={() => {
+                    setOpenMenu(null);
+                    if (!doc) return;
+                    void serializeNbt(doc)
+                      .then((bytes) => {
+                        triggerBlobDownload(
+                          new Blob([new Uint8Array(bytes)], { type: "application/octet-stream" }),
+                          baseName(file.path),
+                        );
+                      })
+                      .catch((err: unknown) =>
+                        setActionError(err instanceof Error ? err.message : "Failed to export NBT"),
+                      );
+                  }}
+                />
                 <div className="my-1 h-px bg-border" role="separator" />
                 <MenuItem
                   label={writeMutation.isPending ? "Saving…" : "Save & Exit"}
@@ -1520,9 +1727,16 @@ export function NbtEditor({
             <TriangleAlert className="size-8 text-destructive" />
             <p className="font-medium text-foreground">Could not parse this file as Minecraft NBT.</p>
             <p className="max-w-md text-xs">{parseError}</p>
-            <Button variant="outline" size="sm" onClick={onExit}>
-              Back to Files
-            </Button>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              {onEditAsText && (
+                <Button size="sm" onClick={onEditAsText}>
+                  <Pencil /> Edit as text
+                </Button>
+              )}
+              <Button variant="outline" size="sm" onClick={onExit}>
+                Back to Files
+              </Button>
+            </div>
           </div>
         ) : !doc ? (
           <p className="p-4 text-sm text-muted-foreground">Decoding NBT…</p>
@@ -1537,12 +1751,12 @@ export function NbtEditor({
                 node.tag.type !== "compound" && node.tag.type !== "list";
 
               return (
-                <div
-                  key={node.key}
-                  ref={(el) => {
-                    if (el) rowRefs.current.set(node.key, el);
-                    else rowRefs.current.delete(node.key);
-                  }}
+                <div key={node.key}>
+                  <div
+                    ref={(el) => {
+                      if (el) rowRefs.current.set(node.key, el);
+                      else rowRefs.current.delete(node.key);
+                    }}
                   role="treeitem"
                   aria-expanded={node.expandable ? isExpanded : undefined}
                   aria-selected={isSelected}
@@ -1643,7 +1857,7 @@ export function NbtEditor({
 
                   {/* Inline value input (like `allowCommands [  1  ]` in the sketch!) or container count */}
                   {isScalarOrArray ? (
-                    <div className="ml-2 flex min-w-0 flex-1 items-center gap-2">
+                    <div className="ml-2 flex min-w-0 flex-1 items-center gap-1.5">
                       <InlineValueInput
                         tag={node.tag}
                         onError={setActionError}
@@ -1651,12 +1865,77 @@ export function NbtEditor({
                           applyEdit((cur) => setTagAt(cur, node.path, nextTag));
                         }}
                       />
+                      {(isLongScalarOrArray(node.tag) || isSelected) && (
+                        <Button
+                          type="button"
+                          variant={isLongScalarOrArray(node.tag) ? "outline" : "ghost"}
+                          size="sm"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            const initial =
+                              node.tag.type === "byteArray" ||
+                              node.tag.type === "intArray" ||
+                              node.tag.type === "longArray"
+                                ? node.tag.value.join(", ")
+                                : String(node.tag.value);
+                            setRawEditDraft(initial);
+                            setRawEditError(null);
+                            setRawEditModal({
+                              path: node.path,
+                              label: node.label,
+                              tag: node.tag,
+                            });
+                          }}
+                          title="Open raw multiline editor"
+                          className="h-7 shrink-0 gap-1 px-2 text-[11px]"
+                        >
+                          <FileCode2 className="size-3" />
+                          Raw
+                        </Button>
+                      )}
                     </div>
                   ) : (
-                    <span className="font-mono text-xs text-muted-foreground">
-                      {formatTagSummary(node.tag)}
-                    </span>
+                    <div className="flex min-w-0 flex-1 items-center gap-2">
+                      <span className="font-mono text-xs text-muted-foreground">
+                        {formatTagSummary(node.tag)}
+                      </span>
+                      {isStringOnlyList(node.tag) && (
+                        <Button
+                          type="button"
+                          variant={
+                            boxEditListKey === node.key
+                              ? "secondary"
+                              : isLongStringList(node.tag)
+                                ? "outline"
+                                : "ghost"
+                          }
+                          size="sm"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setBoxEditListKey((prev) => (prev === node.key ? null : node.key));
+                          }}
+                          title="Edit all string entries in a text box"
+                          className="h-6 shrink-0 gap-1 px-2 text-[11px]"
+                        >
+                          <List className="size-3" />
+                          {boxEditListKey === node.key ? "Close box" : "Edit box"}
+                        </Button>
+                      )}
+                    </div>
                   )}
+                </div>
+                {boxEditListKey === node.key && isStringOnlyList(node.tag) && (
+                  <div style={{ paddingLeft: `${node.depth * 20 + 28}px` }}>
+                    <StringListBoxEditor
+                      tag={node.tag}
+                      onCancel={() => setBoxEditListKey(null)}
+                      onCommit={(nextTag) => {
+                        applyEdit((cur) => setTagAt(cur, node.path, nextTag));
+                        setBoxEditListKey(null);
+                      }}
+                    />
+                  </div>
+                )}
                 </div>
               );
             })}
@@ -1698,6 +1977,123 @@ export function NbtEditor({
         </span>
         <span className="text-foreground/80">nbt file</span>
       </div>
+
+      {/* Raw Value Editor modal for long entries */}
+      {rawEditModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setRawEditModal(null);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="raw-nbt-edit-title"
+            className="w-full max-w-2xl rounded-xl border bg-card p-5 shadow-xl"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-2">
+                <h2
+                  id="raw-nbt-edit-title"
+                  className="truncate font-mono text-base font-semibold text-foreground"
+                >
+                  {rawEditModal.label}
+                </h2>
+                <span
+                  className={cn(
+                    "inline-flex h-5 shrink-0 items-center justify-center rounded border px-1.5 font-mono text-[10px] font-semibold",
+                    NBT_TAG_META[rawEditModal.tag.type].colorClass,
+                  )}
+                >
+                  {NBT_TAG_META[rawEditModal.tag.type].label}
+                </span>
+              </div>
+              <button
+                type="button"
+                aria-label="Close raw editor"
+                onClick={() => setRawEditModal(null)}
+                className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+              >
+                <X className="size-4" />
+              </button>
+            </div>
+            <p className="mt-1 text-xs text-muted-foreground">
+              {rawEditModal.tag.type.endsWith("Array")
+                ? "Enter values separated by commas, spaces, or newlines."
+                : `Raw ${NBT_TAG_META[rawEditModal.tag.type].label} value (${rawEditDraft.length} chars).`}
+            </p>
+            <textarea
+              value={rawEditDraft}
+              onChange={(e) => {
+                setRawEditDraft(e.target.value);
+                if (rawEditError) setRawEditError(null);
+              }}
+              onKeyDown={(e) => {
+                if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+                  e.preventDefault();
+                  const normalized = rawEditModal.tag.type.endsWith("Array")
+                    ? rawEditDraft.replace(/\s+/g, ", ").replace(/,\s*,+/g, ",")
+                    : rawEditDraft;
+                  const parsed = parseScalarValue(rawEditModal.tag.type, normalized);
+                  if ("error" in parsed) {
+                    setRawEditError(parsed.error);
+                    return;
+                  }
+                  applyEdit((cur) => setTagAt(cur, rawEditModal.path, parsed));
+                  setRawEditModal(null);
+                } else if (e.key === "Escape") {
+                  e.preventDefault();
+                  setRawEditModal(null);
+                }
+              }}
+              rows={12}
+              spellCheck={false}
+              autoFocus
+              aria-label={`Raw value for ${rawEditModal.label}`}
+              className="mt-3 w-full resize-y rounded-md border border-input bg-background p-3 font-mono text-xs leading-5 text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+            />
+            {rawEditError && (
+              <p role="alert" className="mt-2 text-xs text-destructive">
+                {rawEditError}
+              </p>
+            )}
+            <div className="mt-4 flex items-center justify-between gap-2">
+              <span className="text-[11px] text-muted-foreground">
+                Ctrl+Enter to apply · Esc to cancel
+              </span>
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setRawEditModal(null)}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => {
+                    const normalized = rawEditModal.tag.type.endsWith("Array")
+                      ? rawEditDraft.replace(/\s+/g, ", ").replace(/,\s*,+/g, ",")
+                      : rawEditDraft;
+                    const parsed = parseScalarValue(rawEditModal.tag.type, normalized);
+                    if ("error" in parsed) {
+                      setRawEditError(parsed.error);
+                      return;
+                    }
+                    applyEdit((cur) => setTagAt(cur, rawEditModal.path, parsed));
+                    setRawEditModal(null);
+                  }}
+                >
+                  Apply
+                </Button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Add Tag modal dialog */}
       {addModal && (

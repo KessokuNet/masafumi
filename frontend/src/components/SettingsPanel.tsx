@@ -67,7 +67,7 @@ export function SettingsPanel({
         <div>
           <h1 className="text-2xl font-semibold tracking-tight text-foreground">Settings</h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            Customize how the panel looks. Changes are saved on the server.
+            Customize panel appearance and server-wide branding.
           </p>
         </div>
         {saving && (
@@ -93,7 +93,7 @@ export function SettingsPanel({
             <div className="space-y-0.5">
               <div className="text-sm font-medium text-foreground">Theme</div>
               <p className="text-xs text-muted-foreground">
-                Switch between light mode, dark mode, or follow your system preference.
+                Switch between light mode, dark mode, or follow your system preference. Saved in this browser.
               </p>
             </div>
 
@@ -135,7 +135,7 @@ export function SettingsPanel({
             <div className="space-y-0.5">
               <div className="text-sm font-medium text-foreground">Panel Heading</div>
               <p className="text-xs text-muted-foreground">
-                Controls the branding shown at the top of the sidebar.
+                Controls the branding shown at the top of the sidebar. Saved on the server.
               </p>
             </div>
 

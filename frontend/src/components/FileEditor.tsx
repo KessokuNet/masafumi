@@ -7,7 +7,7 @@ import { Check, Minus, Plus, TriangleAlert, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { api, type FileContent } from "@/lib/api";
-import { baseName, editorTypeLabel, languageFor, parentOf } from "@/lib/files";
+import { baseName, editorTypeLabel, languageFor, parentOf, triggerBlobDownload } from "@/lib/files";
 import { formatBytes } from "@/lib/format";
 import { monaco } from "@/lib/monaco";
 import { loadEditorSettings, saveEditorSettings, type EditorSettings } from "@/lib/settings";
@@ -181,7 +181,7 @@ export function FileEditor({
     setReloading(true);
     setError(null);
     try {
-      const fresh = await api.readFile(containerId, file.path);
+      const fresh = await api.readFile(containerId, file.path, true);
       const nextContent = fresh.content ?? "";
       setText(nextContent);
       setSavedText(nextContent);
@@ -532,6 +532,16 @@ export function FileEditor({
                   shortcut="Ctrl+R"
                   disabled={reloading}
                   onClick={() => void reloadFromDisk()}
+                />
+                <MenuItem
+                  label="Download to Disk"
+                  onClick={() => {
+                    setOpenMenu(null);
+                    triggerBlobDownload(
+                      new Blob([text], { type: "text/plain;charset=utf-8" }),
+                      baseName(file.path),
+                    );
+                  }}
                 />
                 <div className="my-1 h-px bg-border" role="separator" />
                 <MenuItem

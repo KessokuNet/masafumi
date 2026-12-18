@@ -30,6 +30,7 @@ use crate::podman::PodmanClient;
 use crate::settings::{PanelSettings, SettingsStore};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
+use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -79,13 +80,17 @@ pub fn router(state: AppState) -> Router {
         .route("/api/containers/{id}/console", post(container_console))
         .route(
             "/api/containers/{id}/files",
-            get(list_files).put(write_file),
+            get(list_files)
+                .put(write_file)
+                .layer(DefaultBodyLimit::max(36 * 1024 * 1024)),
         )
         .route(
             "/api/containers/{id}/file",
             get(read_file).delete(delete_file),
         )
+        .route("/api/containers/{id}/file/raw", get(read_file_raw))
         .route("/api/containers/{id}/files/move", post(move_file))
+        .route("/api/containers/{id}/files/copy", post(copy_file))
         .route("/api/minecraft", get(minecraft_summary))
         .route(
             "/api/minecraft/properties",
@@ -367,6 +372,7 @@ async fn container_console(
 struct FilePathQuery {
     path: Option<String>,
     recursive: Option<bool>,
+    text: Option<bool>,
 }
 
 async fn list_files(
@@ -387,7 +393,38 @@ async fn read_file(
     Query(q): Query<FilePathQuery>,
 ) -> Result<Json<crate::model::FileContentDto>, ApiError> {
     let path = q.path.as_deref().unwrap_or("/data");
-    Ok(Json(state.client()?.read_file(&id, path).await?))
+    let force_text = q.text.unwrap_or(false);
+    Ok(Json(state.client()?.read_file(&id, path, force_text).await?))
+}
+
+async fn read_file_raw(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Query(q): Query<FilePathQuery>,
+) -> Result<impl IntoResponse, ApiError> {
+    let path = q
+        .path
+        .as_deref()
+        .ok_or_else(|| ApiError::BadRequest("missing `path` query parameter".into()))?;
+    let bytes = state.client()?.read_file_raw(&id, path).await?;
+    let name = path
+        .rsplit('/')
+        .next()
+        .unwrap_or("download")
+        .replace(['"', '\\', '\r', '\n'], "_");
+    let disp = HeaderValue::from_str(&format!("attachment; filename=\"{name}\""))
+        .unwrap_or_else(|_| HeaderValue::from_static("attachment"));
+    Ok((
+        StatusCode::OK,
+        [
+            (
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/octet-stream"),
+            ),
+            (header::CONTENT_DISPOSITION, disp),
+        ],
+        bytes,
+    ))
 }
 
 #[derive(Deserialize)]
@@ -451,6 +488,18 @@ async fn move_file(
         ok: true,
         path: target,
     }))
+}
+
+async fn copy_file(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(req): Json<MoveFileRequest>,
+) -> Result<Json<WriteFileOk>, ApiError> {
+    let path = state
+        .client()?
+        .copy_file(&id, &req.from, &req.dest_dir)
+        .await?;
+    Ok(Json(WriteFileOk { ok: true, path }))
 }
 
 async fn delete_file(

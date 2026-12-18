@@ -635,6 +635,12 @@ pub const MAX_TEXT_FILE_BYTES: u64 = 1_048_576;
 /// Max size of a binary NBT file the NBT editor will open or write (8 MiB).
 pub const MAX_NBT_FILE_BYTES: u64 = 8 * 1024 * 1024;
 
+/// Max size of a file uploaded through the web UI (24 MiB).
+pub const MAX_UPLOAD_FILE_BYTES: u64 = 24 * 1024 * 1024;
+
+/// Max size of a file downloaded raw through the web UI (64 MiB).
+pub const MAX_DOWNLOAD_FILE_BYTES: u64 = 64 * 1024 * 1024;
+
 /// One entry in a container directory listing.
 #[derive(Debug, Clone, Serialize)]
 pub struct FileEntryDto {

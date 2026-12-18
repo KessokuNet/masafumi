@@ -9,9 +9,43 @@ export function isNbtPath(path: string): boolean {
   return ext === "dat" || ext === "dat_old" || ext === "nbt" || ext === "schem" || ext === "schematic";
 }
 
+const KNOWN_TEXT_EXTS = new Set([
+  "json",
+  "jsonc",
+  "json5",
+  "yaml",
+  "yml",
+  "toml",
+  "ini",
+  "cfg",
+  "conf",
+  "properties",
+  "css",
+  "html",
+  "htm",
+  "xml",
+  "md",
+  "txt",
+  "log",
+  "sh",
+  "js",
+  "ts",
+  "java",
+  "csv",
+  "env",
+  "mcmeta",
+  "mcfunction",
+]);
+
+export function isKnownTextPath(path: string): boolean {
+  return KNOWN_TEXT_EXTS.has(extOf(path));
+}
+
 export function languageFor(path: string): string {
   switch (extOf(path)) {
     case "json":
+    case "jsonc":
+    case "json5":
       return "json";
     case "yaml":
     case "yml":
@@ -60,6 +94,8 @@ export function typeLabel(path: string, isDir: boolean): string {
     gif: "GIF image",
     webp: "WebP image",
     json: "JSON file",
+    jsonc: "JSONC file",
+    json5: "JSON5 file",
     yaml: "YAML file",
     yml: "YAML file",
     toml: "TOML file",
@@ -105,4 +141,31 @@ export function parentOf(path: string): string {
 
 export function baseName(path: string): string {
   return path.split("/").pop() ?? path;
+}
+
+export function triggerBlobDownload(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export function fileToBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result !== "string") {
+        reject(new Error(`Could not read ${file.name}`));
+        return;
+      }
+      const comma = reader.result.indexOf(",");
+      resolve(comma >= 0 ? reader.result.slice(comma + 1) : reader.result);
+    };
+    reader.onerror = () => reject(new Error(`Could not read ${file.name}`));
+    reader.readAsDataURL(file);
+  });
 }
