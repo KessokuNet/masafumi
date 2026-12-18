@@ -94,6 +94,11 @@ export function DeleteFileDialog({
 
   const fileName = baseName(path);
   const remainingSec = Math.max(0.1, ((1 - progress) * HOLD_DURATION_MS) / 1000).toFixed(1);
+  const label = deleting
+    ? "Deleting…"
+    : holding
+      ? `Hold to delete (${remainingSec}s)`
+      : "Hold to delete (3s)";
 
   return (
     <div
@@ -178,24 +183,19 @@ export function DeleteFileDialog({
               !deleting && "hover:bg-red-100/80 dark:hover:bg-red-950/80",
             )}
           >
-            {/* Progress fill bar */}
+            {/* Base (unfilled) layer */}
+            <span className="inline-flex items-center gap-1.5 tabular-nums">
+              <Trash2 className="size-4" />
+              {label}
+            </span>
+            {/* Clipped wipe overlay: red fill + white icon/text split cleanly at the progress edge */}
             <span
               aria-hidden
-              className="pointer-events-none absolute inset-y-0 left-0 bg-red-600/90 dark:bg-red-600"
-              style={{ width: `${progress * 100}%` }}
-            />
-            <span
-              className={cn(
-                "relative z-10 inline-flex items-center gap-1.5 tabular-nums transition-colors",
-                progress > 0.45 && "text-white",
-              )}
+              className="pointer-events-none absolute inset-0 inline-flex items-center justify-center gap-1.5 bg-red-600 px-3.5 text-white tabular-nums"
+              style={{ clipPath: `inset(0 ${(1 - progress) * 100}% 0 0)` }}
             >
               <Trash2 className="size-4" />
-              {deleting
-                ? "Deleting…"
-                : holding
-                  ? `Hold to delete (${remainingSec}s)`
-                  : "Hold to delete (3s)"}
+              {label}
             </span>
           </button>
         </div>
