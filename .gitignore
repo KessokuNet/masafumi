@@ -29,3 +29,6 @@ rustc-ice-*.txt
 # Frontend build artifacts
 frontend/node_modules/
 frontend/dist/
+
+# Local server-side panel settings
+.masafumi-settings.json*

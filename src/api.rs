@@ -16,6 +16,8 @@
 //! | `GET  /api/compose`                            | adopted Compose project status       |
 //! | `POST /api/compose/up\|pull\|restart`          | stack lifecycle (`restart` may name a service) |
 //! | `POST /api/compose/down`                       | stop the stack (`{"volumes":true}` also removes volumes) |
+//! | `GET  /api/settings`                           | server-side panel settings (branding, theme) |
+//! | `PUT  /api/settings`                           | save server-side panel settings      |
 
 use crate::compose::ComposeClient;
 use crate::config::Config;
@@ -25,8 +27,9 @@ use crate::model::{
     McProperty,
 };
 use crate::podman::PodmanClient;
+use crate::settings::{PanelSettings, SettingsStore};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path, Query, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -43,6 +46,7 @@ pub struct AppState {
     /// `GET /api/compose` still answers (configured: false) in that case.
     pub compose: Option<Arc<dyn ComposeClient>>,
     pub config: Config,
+    pub settings: Arc<SettingsStore>,
 }
 
 impl AppState {
@@ -77,7 +81,10 @@ pub fn router(state: AppState) -> Router {
             "/api/containers/{id}/files",
             get(list_files).put(write_file),
         )
-        .route("/api/containers/{id}/file", get(read_file))
+        .route(
+            "/api/containers/{id}/file",
+            get(read_file).delete(delete_file),
+        )
         .route("/api/containers/{id}/files/move", post(move_file))
         .route("/api/minecraft", get(minecraft_summary))
         .route(
@@ -90,6 +97,12 @@ pub fn router(state: AppState) -> Router {
         .route("/api/compose/down", post(compose_down))
         .route("/api/compose/pull", post(compose_pull))
         .route("/api/compose/restart", post(compose_restart))
+        .route(
+            "/api/settings",
+            get(get_settings)
+                .put(update_settings)
+                .layer(DefaultBodyLimit::max(4 * 1024 * 1024)),
+        )
         .with_state(Arc::new(state))
 }
 
@@ -440,6 +453,22 @@ async fn move_file(
     }))
 }
 
+async fn delete_file(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Query(q): Query<FilePathQuery>,
+) -> Result<Json<WriteFileOk>, ApiError> {
+    let path = q
+        .path
+        .as_deref()
+        .ok_or_else(|| ApiError::BadRequest("missing `path` query parameter".into()))?;
+    state.client()?.delete_file(&id, path).await?;
+    Ok(Json(WriteFileOk {
+        ok: true,
+        path: path.to_string(),
+    }))
+}
+
 #[derive(Serialize)]
 struct MinecraftSummary {
     container_name: String,
@@ -681,4 +710,20 @@ async fn compose_restart(
     // Clone the String so the borrow does not outlive the Json extractor.
     let service = service.as_deref().map(str::to_string);
     Ok(Json(state.compose()?.restart(service.as_deref()).await?))
+}
+
+// ---------------------------------------------------------------------------
+// Panel settings (branding, theme)
+// ---------------------------------------------------------------------------
+
+async fn get_settings(State(state): State<Arc<AppState>>) -> Json<PanelSettings> {
+    Json(state.settings.get().await)
+}
+
+async fn update_settings(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<PanelSettings>,
+) -> Result<Json<PanelSettings>, ApiError> {
+    let saved = state.settings.set(req).await?;
+    Ok(Json(saved))
 }

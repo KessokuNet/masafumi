@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+
+import { api } from "./api";
 
 export type PanelHeadingMode = "none" | "text" | "image";
 export type ThemeMode = "light" | "dark" | "system";
@@ -16,7 +18,6 @@ export interface EditorSettings {
   fontSize: number;
 }
 
-const PANEL_SETTINGS_KEY = "masafumi.settings.v1";
 const EDITOR_SETTINGS_KEY = "masafumi.editor.v1";
 
 export const DEFAULT_PANEL_SETTINGS: PanelSettings = {
@@ -44,31 +45,24 @@ function readJson<T>(key: string, fallback: T): T {
   }
 }
 
-export function loadPanelSettings(): PanelSettings {
-  const s = readJson(PANEL_SETTINGS_KEY, DEFAULT_PANEL_SETTINGS);
+function normalizePanelSettings(s: Partial<PanelSettings> | null | undefined): PanelSettings {
   const mode: PanelHeadingMode =
-    s.headingMode === "none" || s.headingMode === "text" || s.headingMode === "image"
+    s?.headingMode === "none" || s?.headingMode === "text" || s?.headingMode === "image"
       ? s.headingMode
-      : "text";
+      : DEFAULT_PANEL_SETTINGS.headingMode;
   const theme: ThemeMode =
-    s.theme === "light" || s.theme === "dark" || s.theme === "system" ? s.theme : "light";
+    s?.theme === "light" || s?.theme === "dark" || s?.theme === "system"
+      ? s.theme
+      : DEFAULT_PANEL_SETTINGS.theme;
   return {
     headingMode: mode,
     headingText:
-      typeof s.headingText === "string" ? s.headingText : DEFAULT_PANEL_SETTINGS.headingText,
-    headingImage: typeof s.headingImage === "string" ? s.headingImage : "",
+      typeof s?.headingText === "string" ? s.headingText : DEFAULT_PANEL_SETTINGS.headingText,
+    headingImage: typeof s?.headingImage === "string" ? s.headingImage : "",
     theme,
   };
 }
 
-export function savePanelSettings(settings: PanelSettings): void {
-  if (typeof window === "undefined") return;
-  try {
-    window.localStorage.setItem(PANEL_SETTINGS_KEY, JSON.stringify(settings));
-  } catch {
-    // Storage quota exceeded or unavailable; keep in-memory state.
-  }
-}
 
 export function resolveIsDark(theme: ThemeMode): boolean {
   if (theme === "dark") return true;
@@ -86,19 +80,98 @@ export function applyTheme(theme: ThemeMode): boolean {
   return isDark;
 }
 
+export interface PanelSettingsStatus {
+  saving: boolean;
+  saveError: string | null;
+}
+
+const SAVE_DEBOUNCE_MS = 250;
+
 export function usePanelSettings() {
-  const [settings, setSettings] = useState<PanelSettings>(loadPanelSettings);
-  const [isDark, setIsDark] = useState<boolean>(() => resolveIsDark(settings.theme));
+  const [settings, setSettings] = useState<PanelSettings>(() => ({ ...DEFAULT_PANEL_SETTINGS }));
+  const [isDark, setIsDark] = useState<boolean>(() => resolveIsDark(DEFAULT_PANEL_SETTINGS.theme));
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+  const revisionRef = useRef(0);
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingSaveRef = useRef<{ rev: number; next: PanelSettings } | null>(null);
+
+  // Load authoritative settings from the server on mount.
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .settings()
+      .then((remote) => {
+        if (cancelled || revisionRef.current > 0) return;
+        const normalized = normalizePanelSettings(remote);
+        settingsRef.current = normalized;
+        setSettings(normalized);
+      })
+      .catch(() => {
+        // Keep defaults if the server is temporarily unreachable.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const flushPendingSave = useCallback((keepalive = false) => {
+    const pending = pendingSaveRef.current;
+    if (!pending) return;
+    pendingSaveRef.current = null;
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    const { rev, next } = pending;
+    api
+      .updateSettings(next, { keepalive })
+      .then((saved) => {
+        if (revisionRef.current !== rev) return;
+        const normalized = normalizePanelSettings(saved);
+        settingsRef.current = normalized;
+        setSettings(normalized);
+        setSaving(false);
+        setSaveError(null);
+      })
+      .catch((err: unknown) => {
+        if (revisionRef.current !== rev) return;
+        setSaving(false);
+        setSaveError(err instanceof Error ? err.message : "Failed to save settings");
+      });
+  }, []);
+
+  // Flush a debounced save when the page is hidden/closed so the last edit isn't lost.
+  useEffect(() => {
+    const onPageHide = () => flushPendingSave(true);
+    window.addEventListener("pagehide", onPageHide);
+    return () => {
+      window.removeEventListener("pagehide", onPageHide);
+      flushPendingSave(true);
+    };
+  }, [flushPendingSave]);
 
   const updateSettings = useCallback(
     (patch: Partial<PanelSettings> | ((prev: PanelSettings) => PanelSettings)) => {
-      setSettings((prev) => {
-        const next = typeof patch === "function" ? patch(prev) : { ...prev, ...patch };
-        savePanelSettings(next);
-        return next;
-      });
+      const prev = settingsRef.current;
+      const next = normalizePanelSettings(
+        typeof patch === "function" ? patch(prev) : { ...prev, ...patch },
+      );
+      settingsRef.current = next;
+      setSettings(next);
+
+      const rev = ++revisionRef.current;
+      pendingSaveRef.current = { rev, next };
+      setSaving(true);
+      setSaveError(null);
+
+      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = setTimeout(() => flushPendingSave(false), SAVE_DEBOUNCE_MS);
     },
-    [],
+    [flushPendingSave],
   );
 
   useEffect(() => {
@@ -110,17 +183,8 @@ export function usePanelSettings() {
     return () => mq.removeEventListener("change", onChange);
   }, [settings.theme]);
 
-  useEffect(() => {
-    const onStorage = (e: StorageEvent) => {
-      if (e.key === PANEL_SETTINGS_KEY) {
-        setSettings(loadPanelSettings());
-      }
-    };
-    window.addEventListener("storage", onStorage);
-    return () => window.removeEventListener("storage", onStorage);
-  }, []);
 
-  return [settings, updateSettings, isDark] as const;
+  return [settings, updateSettings, isDark, { saving, saveError }] as const;
 }
 
 export function loadEditorSettings(): EditorSettings {

@@ -6,11 +6,13 @@ mod itzg;
 mod model;
 mod podman;
 mod rcon;
+mod settings;
 
 use api::AppState;
 use bollard::{Docker, API_DEFAULT_VERSION};
 use compose::{CliCompose, ComposeClient, MockCompose};
 use podman::{BollardPodman, MockPodman, PodmanClient};
+use settings::SettingsStore;
 use std::sync::Arc;
 use tokio::net::TcpListener;
 use tower_http::services::{ServeDir, ServeFile};
@@ -36,6 +38,7 @@ async fn main() -> anyhow::Result<()> {
         mock = config.mock,
         socket = %config.socket_display,
         static_dir = ?config.static_dir,
+        settings_file = %config.settings_file.display(),
         "starting masafumi"
     );
 
@@ -122,10 +125,13 @@ async fn main() -> anyhow::Result<()> {
         );
     }
 
+    let settings = Arc::new(SettingsStore::load(config.settings_file.clone()));
+
     let mut app = api::router(AppState {
         client,
         compose: compose_client,
         config: config.clone(),
+        settings,
     })
     .layer(TraceLayer::new_for_http());
 

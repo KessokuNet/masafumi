@@ -15,6 +15,7 @@ import {
   Pencil,
   Play,
   Search,
+  Trash2,
   TriangleAlert,
 } from "lucide-react";
 
@@ -22,6 +23,7 @@ import {
 const FileEditor = lazy(() =>
   import("@/components/FileEditor").then((m) => ({ default: m.FileEditor })),
 );
+import { DeleteFileDialog } from "@/components/DeleteFileDialog";
 import { FileViewer } from "@/components/FileViewer";
 import { NbtEditor } from "@/components/NbtEditor";
 import { Button } from "@/components/ui/button";
@@ -216,6 +218,8 @@ export function FilesPanel({
   const [dragFrom, setDragFrom] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [colWidths, setColWidths] = useState<Record<string, number>>({});
 
   const columnsRef = useRef<HTMLDivElement>(null);
@@ -359,6 +363,28 @@ export function FilesPanel({
     },
     onError: (err) => setActionError((err as Error).message),
   });
+
+  const deleteMutation = useMutation({
+    mutationFn: (path: string) => api.deleteFile(containerId as string, path),
+    onSuccess: (_data, deletedPath) => {
+      setDeleteTarget(null);
+      setDeleteError(null);
+      setActionError(null);
+      invalidateFiles();
+      if (selectedFile?.path === deletedPath) {
+        setSelectedFile(null);
+      }
+      if (openPath === deletedPath) {
+        setOpenPath(null);
+      }
+    },
+    onError: (err) => setDeleteError((err as Error).message),
+  });
+
+  const requestDelete = (path: string) => {
+    setDeleteError(null);
+    setDeleteTarget(path);
+  };
 
   const dropOnDir = (destDir: string) => {
     if (!dragFrom) return;
@@ -517,6 +543,23 @@ export function FilesPanel({
     );
   }
 
+  const deleteDialog = (
+    <DeleteFileDialog
+      path={deleteTarget}
+      deleting={deleteMutation.isPending}
+      error={deleteError}
+      onCancel={() => {
+        if (deleteMutation.isPending) return;
+        setDeleteTarget(null);
+        setDeleteError(null);
+      }}
+      onConfirm={(path) => {
+        setDeleteError(null);
+        deleteMutation.mutate(path);
+      }}
+    />
+  );
+
   // ---- Editor / NBT editor / binary view for the opened file ----
   if (openPath) {
     if (openFile.isLoading) {
@@ -542,26 +585,42 @@ export function FilesPanel({
     const file = openFile.data;
     if (isNbtPath(file.path) && file.content_base64) {
       return (
-        <NbtEditor
-          key={`${file.path}:${openFile.dataUpdatedAt}`}
-          containerId={containerId}
-          file={file}
-          onExit={() => setOpenPath(null)}
-          onSaved={invalidateFiles}
-          onOpenPath={(p) => setOpenPath(p)}
-        />
+        <>
+          <NbtEditor
+            key={`${file.path}:${openFile.dataUpdatedAt}`}
+            containerId={containerId}
+            file={file}
+            onExit={() => setOpenPath(null)}
+            onSaved={invalidateFiles}
+            onOpenPath={(p) => setOpenPath(p)}
+          />
+          {deleteDialog}
+        </>
       );
     }
     if (file.binary) {
-      return <BinaryFileView file={file} onBack={() => setOpenPath(null)} />;
+      return (
+        <>
+          <BinaryFileView
+            file={file}
+            onBack={() => setOpenPath(null)}
+            onDelete={() => requestDelete(file.path)}
+          />
+          {deleteDialog}
+        </>
+      );
     }
     if (openMode === "view") {
       return (
-        <FileViewer
-          file={file}
-          onBack={() => setOpenPath(null)}
-          onEdit={() => setOpenMode("edit")}
-        />
+        <>
+          <FileViewer
+            file={file}
+            onBack={() => setOpenPath(null)}
+            onEdit={() => setOpenMode("edit")}
+            onDelete={() => requestDelete(file.path)}
+          />
+          {deleteDialog}
+        </>
       );
     }
     return (
@@ -776,6 +835,17 @@ export function FilesPanel({
                             </Button>
                           </>
                         )}
+                        <Button
+                          type="button"
+                          size="icon"
+                          variant="ghost"
+                          className="size-7 text-red-600 hover:bg-red-50 hover:text-red-700 dark:text-red-400 dark:hover:bg-red-950/50 dark:hover:text-red-300"
+                          title={`Delete ${entry.name}`}
+                          aria-label={`Delete ${entry.name}`}
+                          onClick={() => requestDelete(entry.path)}
+                        >
+                          <Trash2 className="size-3.5" />
+                        </Button>
                       </div>
                     )}
                   </li>
@@ -1069,6 +1139,15 @@ export function FilesPanel({
                     </Button>
                   </>
                 )}
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => requestDelete(selectedFile.path)}
+                  className="border-red-300 text-red-600 hover:bg-red-50 hover:text-red-700 dark:border-red-900/70 dark:text-red-400 dark:hover:bg-red-950/50 dark:hover:text-red-300"
+                >
+                  <Trash2 /> Delete
+                </Button>
               </div>
             </div>
             <ColumnResizeHandle
@@ -1098,11 +1177,20 @@ export function FilesPanel({
         )}
       </div>
       )}
+      {deleteDialog}
     </div>
   );
 }
 
-function BinaryFileView({ file, onBack }: { file: FileContent; onBack: () => void }) {
+function BinaryFileView({
+  file,
+  onBack,
+  onDelete,
+}: {
+  file: FileContent;
+  onBack: () => void;
+  onDelete?: () => void;
+}) {
   const rows: Array<[string, string]> = [
     ["Type", typeLabel(file.path, false)],
     ["Size", formatBytes(file.size_bytes)],
@@ -1115,9 +1203,20 @@ function BinaryFileView({ file, onBack }: { file: FileContent; onBack: () => voi
         <Button variant="outline" size="sm" onClick={onBack}>
           <ArrowLeft /> Back to Files
         </Button>
-        <span className="min-w-0 truncate font-mono text-sm font-medium">
+        <span className="min-w-0 flex-1 truncate font-mono text-sm font-medium">
           {baseName(file.path)}
         </span>
+        {onDelete && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={onDelete}
+            className="shrink-0 border-red-300 text-red-600 hover:bg-red-50 hover:text-red-700 dark:border-red-900/70 dark:text-red-400 dark:hover:bg-red-950/50 dark:hover:text-red-300"
+          >
+            <Trash2 /> Delete
+          </Button>
+        )}
       </div>
       <div className="flex flex-col items-center gap-3 p-10 text-center">
         <FileArchive className="size-12 text-muted-foreground/40" />

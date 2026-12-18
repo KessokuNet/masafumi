@@ -26,10 +26,19 @@ import type {
 } from "./api";
 
 import { createMockLevelDatBase64, createMockPlayerDatBase64 } from "./nbt";
+import type { PanelSettings } from "./settings";
 
 const delay = (ms = 120) => new Promise<void>((r) => setTimeout(r, ms));
 const clone = <T,>(v: T): T => structuredClone(v);
 const shortId = (id: string) => id.slice(0, 12);
+
+// Mirrors the server-side defaults; the mock "server" keeps its own copy.
+let mockPanelSettings: PanelSettings = {
+  headingMode: "text",
+  headingText: "Masafumi MC",
+  headingImage: "",
+  theme: "light",
+};
 
 const MC_ID = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const WORMHOLE_ID = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
@@ -718,6 +727,12 @@ export const mockApi = {
     }
     return { ok: true, path: dest };
   },
+  deleteFile: async (_id: string, path: string) => {
+    await delay(80);
+    if (!mockFiles.has(path)) throw new Error(`no such file: ${path}`);
+    mockFiles.delete(path);
+    return { ok: true, path };
+  },
   composeRestart: async (service?: string): Promise<ComposeActionResult> => {
     await delay(300);
     for (const c of containers) {
@@ -726,5 +741,14 @@ export const mockApi = {
       }
     }
     return actionResult("restart", service ? `Container minecraft-${service}-1 Restarted` : "[+] Running 2/2\n ✔ Container minecraft-mc-1 Restarted\n ✔ Container minecraft-wormhole-1 Restarted");
+  },
+  settings: async (): Promise<PanelSettings> => {
+    await delay(40);
+    return clone(mockPanelSettings);
+  },
+  updateSettings: async (settings: PanelSettings): Promise<PanelSettings> => {
+    await delay(40);
+    mockPanelSettings = clone(settings);
+    return clone(settings);
   },
 };

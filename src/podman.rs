@@ -62,6 +62,9 @@ pub trait PodmanClient: Send + Sync {
     async fn write_file_bytes(&self, id: &str, path: &str, bytes: &[u8]) -> Result<(), ApiError>;
     /// Move a file/dir inside /data into another directory (drag between columns).
     async fn move_file(&self, id: &str, from: &str, dest_dir: &str) -> Result<(), ApiError>;
+    /// Delete a file (not a directory) inside /data. Symlinks are
+    /// removed as links; their targets are never touched.
+    async fn delete_file(&self, id: &str, path: &str) -> Result<(), ApiError>;
     /// Tail/follow container logs as demuxed lines.
     fn logs(&self, id: &str, tail: Option<&str>, follow: bool) -> LogStream;
     async fn list_images(&self) -> Result<Vec<ImageDto>, ApiError>;
@@ -624,6 +627,44 @@ impl PodmanClient for BollardPodman {
             id,
             &["mv".into(), from.clone(), target.clone()],
             &format!("moving {from} to {target}"),
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn delete_file(&self, id: &str, path: &str) -> Result<(), ApiError> {
+        let path = validate_data_path(path)?;
+        if path == "/data" {
+            return Err(ApiError::BadRequest("cannot delete /data itself".into()));
+        }
+        // `test -e`/`-d` follow symlinks, so check for a symlink first:
+        // removing a link (even dangling, or pointing at a directory)
+        // only ever removes the link itself, never the target.
+        let is_symlink = self
+            .exec_inner(id, &["test".into(), "-L".into(), path.clone()], None)
+            .await?
+            .exit_code
+            == Some(0);
+        if !is_symlink {
+            let exists = self
+                .exec_inner(id, &["test".into(), "-e".into(), path.clone()], None)
+                .await?;
+            if exists.exit_code != Some(0) {
+                return Err(ApiError::NotFound(format!("no such file: {path}")));
+            }
+            let is_dir = self
+                .exec_inner(id, &["test".into(), "-d".into(), path.clone()], None)
+                .await?;
+            if is_dir.exit_code == Some(0) {
+                return Err(ApiError::BadRequest(format!(
+                    "cannot delete directory: {path}"
+                )));
+            }
+        }
+        self.exec_ok(
+            id,
+            &["rm".into(), "--".into(), path.clone()],
+            &format!("deleting {path}"),
         )
         .await?;
         Ok(())
@@ -1218,6 +1259,24 @@ impl PodmanClient for MockPodman {
         Err(ApiError::NotFound(format!("no such file: {from}")))
     }
 
+    async fn delete_file(&self, id: &str, path: &str) -> Result<(), ApiError> {
+        self.inspect_container(id).await?;
+        let path = validate_data_path(path)?;
+        if path == "/data" {
+            return Err(ApiError::BadRequest("cannot delete /data itself".into()));
+        }
+        let mut st = self.state.lock().unwrap();
+        if st.dirs.contains(&path) {
+            return Err(ApiError::BadRequest(format!(
+                "cannot delete directory: {path}"
+            )));
+        }
+        if st.files.remove(&path).is_none() {
+            return Err(ApiError::NotFound(format!("no such file: {path}")));
+        }
+        Ok(())
+    }
+
     fn logs(&self, _id: &str, tail: Option<&str>, follow: bool) -> LogStream {
         let count: usize = tail
             .and_then(|t| t.parse().ok())
@@ -1263,5 +1322,84 @@ impl PodmanClient for MockPodman {
             size_bytes: 917_153_350,
             created: None,
         }])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mock() -> MockPodman {
+        let mock = MockPodman::new("minecraft".into(), "mc".into(), None, None);
+        {
+            let mut st = mock.state.lock().unwrap();
+            st.files
+                .insert("/data/test.txt".to_string(), b"hello".to_vec());
+            st.dirs.insert("/data/testdir".to_string());
+        }
+        mock
+    }
+
+    #[tokio::test]
+    async fn deletes_existing_file() {
+        let mock = mock();
+        mock.delete_file("minecraft", "/data/test.txt")
+            .await
+            .unwrap();
+        assert!(!mock
+            .state
+            .lock()
+            .unwrap()
+            .files
+            .contains_key("/data/test.txt"));
+        // A second delete reports the file as gone.
+        let err = mock
+            .delete_file("minecraft", "/data/test.txt")
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ApiError::NotFound(_)), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn rejects_directory_and_data_root() {
+        let mock = mock();
+        for path in ["/data/testdir", "/data", "/data/"] {
+            let err = mock.delete_file("minecraft", path).await.unwrap_err();
+            assert!(matches!(err, ApiError::BadRequest(_)), "{path}: {err:?}");
+        }
+        // The directory survives the rejected deletes.
+        assert!(mock.state.lock().unwrap().dirs.contains("/data/testdir"));
+    }
+
+    #[tokio::test]
+    async fn missing_file_is_not_found() {
+        let mock = mock();
+        let err = mock
+            .delete_file("minecraft", "/data/nope.txt")
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ApiError::NotFound(_)), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn rejects_escape_and_unknown_container() {
+        let mock = mock();
+        let err = mock
+            .delete_file("minecraft", "/data/../etc/passwd")
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ApiError::BadRequest(_)), "{err:?}");
+        let err = mock
+            .delete_file("no-such-container", "/data/test.txt")
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ApiError::NotFound(_)), "{err:?}");
+        // Rejected deletes leave state untouched.
+        assert!(mock
+            .state
+            .lock()
+            .unwrap()
+            .files
+            .contains_key("/data/test.txt"));
     }
 }

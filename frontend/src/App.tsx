@@ -163,7 +163,7 @@ export default function App() {
     if (typeof window === "undefined") return null;
     return new URLSearchParams(window.location.search).get("container");
   });
-  const [panelSettings, updatePanelSettings, isDark] = usePanelSettings();
+  const [panelSettings, updatePanelSettings, isDark, settingsStatus] = usePanelSettings();
   const canFitConsole = useMediaQuery("(min-width: 640px)");
   const [view, setView] = useState<AppView>(() => {
     if (typeof window === "undefined") return "panel";
@@ -405,7 +405,12 @@ export default function App() {
 
         {view === "settings" ? (
           <main className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6">
-            <SettingsPanel settings={panelSettings} onChange={updatePanelSettings} />
+            <SettingsPanel
+              settings={panelSettings}
+              onChange={updatePanelSettings}
+              saving={settingsStatus.saving}
+              saveError={settingsStatus.saveError}
+            />
           </main>
         ) : view === "files" ? (
           <main className="flex min-h-0 flex-1 flex-col p-3 sm:p-4">

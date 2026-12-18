@@ -29,9 +29,13 @@ const MAX_IMAGE_BYTES = 1_500_000;
 export function SettingsPanel({
   settings,
   onChange,
+  saving = false,
+  saveError = null,
 }: {
   settings: PanelSettings;
   onChange: (patch: Partial<PanelSettings>) => void;
+  saving?: boolean;
+  saveError?: string | null;
 }) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
@@ -44,7 +48,7 @@ export function SettingsPanel({
       return;
     }
     if (file.size > MAX_IMAGE_BYTES) {
-      setUploadError("Image is too large (max 1.5 MB) to store in browser settings.");
+      setUploadError("Image is too large (max 1.5 MB).");
       return;
     }
     const reader = new FileReader();
@@ -59,12 +63,28 @@ export function SettingsPanel({
 
   return (
     <div className="mx-auto flex w-full max-w-[960px] flex-col gap-5 pb-4">
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight text-foreground">Settings</h1>
-        <p className="mt-1 text-sm text-muted-foreground">
-          Customize how the panel looks in this browser.
-        </p>
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight text-foreground">Settings</h1>
+          <p className="mt-1 text-sm text-muted-foreground">
+            Customize how the panel looks. Changes are saved on the server.
+          </p>
+        </div>
+        {saving && (
+          <span className="text-xs text-muted-foreground" aria-live="polite">
+            Saving…
+          </span>
+        )}
       </div>
+
+      {saveError && (
+        <p
+          role="alert"
+          className="rounded-lg border border-destructive/40 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive"
+        >
+          Could not save settings to server: {saveError}
+        </p>
+      )}
 
       {/* Theme */}
       <Card>

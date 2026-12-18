@@ -8,6 +8,7 @@ import {
   Pencil,
   Plus,
   Search,
+  Trash2,
   WrapText,
   X,
 } from "lucide-react";
@@ -82,10 +83,12 @@ export function FileViewer({
   file,
   onBack,
   onEdit,
+  onDelete,
 }: {
   file: FileContent;
   onBack: () => void;
   onEdit: () => void;
+  onDelete?: () => void;
 }) {
   const content = file.content ?? "";
   const [prefs, setPrefs] = useState<EditorSettings>(loadEditorSettings);
@@ -257,6 +260,17 @@ export function FileViewer({
           <Button type="button" size="sm" onClick={onEdit} className="ml-1">
             <Pencil className="size-3.5" /> Edit
           </Button>
+          {onDelete && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={onDelete}
+              className="border-red-300 text-red-600 hover:bg-red-50 hover:text-red-700 dark:border-red-900/70 dark:text-red-400 dark:hover:bg-red-950/50 dark:hover:text-red-300"
+            >
+              <Trash2 className="size-3.5" /> Delete
+            </Button>
+          )}
         </div>
       </div>
 

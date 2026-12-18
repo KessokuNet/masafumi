@@ -17,6 +17,8 @@ use std::path::{Path, PathBuf};
 /// | `COMPOSE_PROJECT_NAME` | derived from `COMPOSE_DIR` basename | Compose project name              |
 /// | `DOCKER_BIN`      | `docker`                             | Docker CLI (with Compose plugin); Compose is always pointed at Podman via `DOCKER_HOST` |
 /// | `STATIC_DIR`      | `frontend/dist` if it exists         | built web UI directory               |
+/// | `SETTINGS_FILE`   | `$DATA_DIR/.masafumi-settings.json`, else `<COMPOSE_DIR>/.masafumi-settings.json`, else `./.masafumi-settings.json` | server-side panel settings JSON file |
+/// | `DATA_DIR`        | —                                    | directory holding the settings file when `SETTINGS_FILE` is unset |
 /// | `PODMAN_MOCK`     | unset                                | `1` enables the in-memory mock clients|
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -45,6 +47,8 @@ pub struct Config {
     pub docker_bin: String,
     pub mock: bool,
     pub static_dir: Option<PathBuf>,
+    /// File where server-side panel settings (branding, theme) are persisted.
+    pub settings_file: PathBuf,
 }
 
 /// Podman API endpoint: a local unix socket or a TCP address.
@@ -262,6 +266,21 @@ impl Config {
                 options.into_iter().find(|p| p.is_dir())
             });
 
+        let settings_file = env::var_os("SETTINGS_FILE")
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                env::var_os("DATA_DIR")
+                    .filter(|s| !s.is_empty())
+                    .map(|d| PathBuf::from(d).join(".masafumi-settings.json"))
+            })
+            .or_else(|| {
+                compose_dir
+                    .as_ref()
+                    .map(|d| d.join(".masafumi-settings.json"))
+            })
+            .unwrap_or_else(|| PathBuf::from(".masafumi-settings.json"));
+
         Self {
             host,
             port,
@@ -276,6 +295,7 @@ impl Config {
             docker_bin,
             mock,
             static_dir,
+            settings_file,
         }
     }
 

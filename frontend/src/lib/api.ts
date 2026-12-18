@@ -1,5 +1,6 @@
 /** Typed client for the Masafumi API. Types mirror `src/model.rs`. */
 import { mockApi, mockSubscribeLogs, type LogHandlers } from "./mockApi";
+import type { PanelSettings } from "./settings";
 
 export type { LogHandlers };
 
@@ -290,10 +291,22 @@ const realApi = {
       method: "POST",
       body: JSON.stringify({ from, dest_dir: destDir }),
     }),
+  deleteFile: (id: string, path: string) =>
+    fetchJson<{ ok: boolean; path: string }>(
+      `/api/containers/${encodeURIComponent(id)}/file?path=${encodeURIComponent(path)}`,
+      { method: "DELETE" },
+    ),
   composeRestart: (service?: string) =>
     fetchJson<ComposeActionResult>("/api/compose/restart", {
       method: "POST",
       body: JSON.stringify(service ? { service } : {}),
+    }),
+  settings: () => fetchJson<PanelSettings>("/api/settings"),
+  updateSettings: (settings: PanelSettings, init?: RequestInit) =>
+    fetchJson<PanelSettings>("/api/settings", {
+      method: "PUT",
+      body: JSON.stringify(settings),
+      ...init,
     }),
 };
 
