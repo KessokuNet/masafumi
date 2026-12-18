@@ -1,0 +1,196 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+/*
+ * Masafumi theme, following the Kessoku Net MCPanel sketch: bright
+ * paper background (#fafafa), stone sidebar, hairline zinc borders,
+ * near-black text, amber reserved for the wordmark accent, badges and
+ * focus. Supports a paired dark theme via `.dark` on <html>.
+ */
+:root {
+  --radius: 0.5rem;
+  --background: #fafafa;
+  --foreground: #27272a;
+  --card: #ffffff;
+  --card-foreground: #27272a;
+  --popover: #ffffff;
+  --popover-foreground: #27272a;
+  --primary: #18181b;
+  --primary-foreground: #fafafa;
+  --secondary: #f4f4f5;
+  --secondary-foreground: #27272a;
+  --muted: #f4f4f5;
+  --muted-foreground: #71717a;
+  --accent: #f4f4f5;
+  --accent-foreground: #27272a;
+  --destructive: #dc2626;
+  --destructive-foreground: #ffffff;
+  --border: #e4e4e7;
+  --input: #e4e4e7;
+  --ring: #b45309;
+}
+
+.dark {
+  --background: #111114;
+  --foreground: #f4f4f5;
+  --card: #18181c;
+  --card-foreground: #f4f4f5;
+  --popover: #1e1e24;
+  --popover-foreground: #f4f4f5;
+  --primary: #f4f4f5;
+  --primary-foreground: #18181b;
+  --secondary: #24242b;
+  --secondary-foreground: #f4f4f5;
+  --muted: #222228;
+  --muted-foreground: #a1a1aa;
+  --accent: #27272f;
+  --accent-foreground: #fafafa;
+  --destructive: #ef4444;
+  --destructive-foreground: #ffffff;
+  --border: #2c2c35;
+  --input: #34343f;
+  --ring: #f59e0b;
+}
+
+@theme inline {
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --font-sans: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto,
+    "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas,
+    "Liberation Mono", monospace;
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    overflow: hidden;
+  }
+  body {
+    @apply bg-background text-foreground font-sans antialiased;
+  }
+  /* Visible scrollbars, as nature intended (per the sketch): the app
+     is full-height with internal scroll regions, so affordances matter. */
+  ::-webkit-scrollbar {
+    width: 12px;
+    height: 12px;
+  }
+  ::-webkit-scrollbar-track {
+    background: #f4f4f5;
+    border-left: 1px solid #e4e4e7;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: #a1a1aa;
+    border: 3px solid #f4f4f5;
+    border-radius: 8px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: #71717a;
+  }
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: #a1a1aa #f4f4f5;
+  }
+  .dark * {
+    scrollbar-color: #52525b #18181c;
+  }
+  .dark ::-webkit-scrollbar-track {
+    background: #18181c;
+    border-left: 1px solid #2c2c35;
+  }
+  .dark ::-webkit-scrollbar-thumb {
+    background: #52525b;
+    border: 3px solid #18181c;
+  }
+  .dark ::-webkit-scrollbar-thumb:hover {
+    background: #71717a;
+  }
+}
+
+@layer utilities {
+  /* Dark terminal scrollbars (console surfaces are black). */
+  .console-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: #52525b transparent;
+  }
+  .console-scroll::-webkit-scrollbar {
+    width: 12px;
+  }
+  .console-scroll::-webkit-scrollbar-track {
+    background: transparent;
+    border-left: none;
+  }
+  .console-scroll::-webkit-scrollbar-thumb {
+    background: #52525b;
+    border: 3px solid #17171a;
+    border-radius: 8px;
+  }
+  .console-scroll::-webkit-scrollbar-thumb:hover {
+    background: #71717a;
+  }
+
+  /* Prominent horizontal scrollbar for Miller columns file browser. */
+  .miller-scroll {
+    scrollbar-width: auto;
+    scrollbar-color: #a1a1aa #f4f4f5;
+  }
+  .miller-scroll::-webkit-scrollbar {
+    width: 12px;
+    height: 14px;
+  }
+  .miller-scroll::-webkit-scrollbar-track {
+    background: #f4f4f5;
+    border-top: 1px solid #e4e4e7;
+    border-left: none;
+  }
+  .miller-scroll::-webkit-scrollbar-thumb {
+    background: #a1a1aa;
+    border: 3px solid #f4f4f5;
+    border-radius: 8px;
+  }
+  .miller-scroll::-webkit-scrollbar-thumb:hover {
+    background: #71717a;
+  }
+  .dark .miller-scroll {
+    scrollbar-color: #52525b #18181c;
+  }
+  .dark .miller-scroll::-webkit-scrollbar-track {
+    background: #18181c;
+    border-top: 1px solid #2c2c35;
+  }
+  .dark .miller-scroll::-webkit-scrollbar-thumb {
+    background: #52525b;
+    border: 3px solid #18181c;
+  }
+  .dark .miller-scroll::-webkit-scrollbar-thumb:hover {
+    background: #71717a;
+  }
+}
