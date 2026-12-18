@@ -293,6 +293,11 @@ const realApi = {
       method: "POST",
       body: JSON.stringify({ from, dest_dir: destDir }),
     }),
+  renameFile: (id: string, path: string, newName: string) =>
+    fetchJson<{ ok: boolean; path: string }>(`/api/containers/${encodeURIComponent(id)}/files/rename`, {
+      method: "POST",
+      body: JSON.stringify({ path, new_name: newName }),
+    }),
   copyFile: (id: string, from: string, destDir: string) =>
     fetchJson<{ ok: boolean; path: string }>(`/api/containers/${encodeURIComponent(id)}/files/copy`, {
       method: "POST",

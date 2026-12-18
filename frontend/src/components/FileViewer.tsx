@@ -9,6 +9,7 @@ import {
   Pencil,
   Plus,
   Search,
+  TextCursorInput,
   Trash2,
   WrapText,
   X,
@@ -84,12 +85,14 @@ export function FileViewer({
   file,
   onBack,
   onEdit,
+  onRename,
   onDownload,
   onDelete,
 }: {
   file: FileContent;
   onBack: () => void;
   onEdit: () => void;
+  onRename?: () => void;
   onDownload?: () => void;
   onDelete?: () => void;
 }) {
@@ -276,6 +279,11 @@ export function FileViewer({
           <Button type="button" size="sm" onClick={onEdit} className="ml-1">
             <Pencil className="size-3.5" /> Edit
           </Button>
+          {onRename && (
+            <Button type="button" variant="outline" size="sm" onClick={onRename}>
+              <TextCursorInput className="size-3.5" /> Rename
+            </Button>
+          )}
           {onDelete && (
             <Button
               type="button"

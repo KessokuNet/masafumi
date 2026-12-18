@@ -736,6 +736,44 @@ export const mockApi = {
     }
     return { ok: true, path: dest };
   },
+  renameFile: async (_id: string, path: string, newName: string) => {
+    await delay(80);
+    if (path === "/data") throw new Error("cannot rename /data itself");
+    const name = newName.trim();
+    if (!name || name === "." || name === ".." || name.includes("/") || name.includes("\\")) {
+      throw new Error("invalid file name: must not be empty, `.`, `..`, or contain path separators");
+    }
+    const isFile = mockFiles.has(path);
+    const isDir = mockDirs.has(path);
+    if (!isFile && !isDir) throw new Error(`no such file: ${path}`);
+    const lastSlash = path.lastIndexOf("/");
+    const parent = lastSlash > 0 ? path.slice(0, lastSlash) : "/data";
+    const target = `${parent}/${name}`;
+    if (target === path) return { ok: true, path: target };
+    if (mockFiles.has(target) || mockDirs.has(target)) {
+      throw new Error(`already exists: ${target}`);
+    }
+    if (isFile) {
+      const f = mockFiles.get(path)!;
+      mockFiles.delete(path);
+      mockFiles.set(target, f);
+      return { ok: true, path: target };
+    }
+    const prefix = `${path}/`;
+    for (const d of [...mockDirs]) {
+      if (d === path || d.startsWith(prefix)) {
+        mockDirs.delete(d);
+        mockDirs.add(`${target}${d.slice(path.length)}`);
+      }
+    }
+    for (const [p, f] of [...mockFiles]) {
+      if (p.startsWith(prefix)) {
+        mockFiles.delete(p);
+        mockFiles.set(`${target}${p.slice(path.length)}`, f);
+      }
+    }
+    return { ok: true, path: target };
+  },
   copyFile: async (_id: string, from: string, destDir: string) => {
     await delay(80);
     const normDest = normalizeDir(destDir);

@@ -23,6 +23,7 @@ import {
   Play,
   Search,
   Square,
+  TextCursorInput,
   Trash2,
   TriangleAlert,
   Upload,
@@ -36,6 +37,7 @@ const FileEditor = lazy(() =>
 import { DeleteFileDialog } from "@/components/DeleteFileDialog";
 import { FileViewer } from "@/components/FileViewer";
 import { NbtEditor } from "@/components/NbtEditor";
+import { RenameFileDialog } from "@/components/RenameFileDialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -243,6 +245,8 @@ export function FilesPanel({
   const [actionError, setActionError] = useState<string | null>(null);
   const [deleteTargets, setDeleteTargets] = useState<string[]>([]);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [renameTarget, setRenameTarget] = useState<string | null>(null);
+  const [renameError, setRenameError] = useState<string | null>(null);
   const [selectMode, setSelectMode] = useState(false);
   const [selectedPaths, setSelectedPaths] = useState<Set<string>>(() => new Set());
   const [copiedPaths, setCopiedPaths] = useState<string[]>([]);
@@ -261,6 +265,12 @@ export function FilesPanel({
 
   const activeDir = openDirs[Math.min(focusedCol, openDirs.length - 1)] ?? ROOT_DIR;
   const selectedList = useMemo(() => [...selectedPaths], [selectedPaths]);
+  const singleSelectedPath =
+    selectedList.length === 1
+      ? selectedList[0]
+      : !selectMode && selectedFile
+        ? selectedFile.path
+        : null;
 
   useEffect(() => {
     if (!mobileMenuOpen) return;
@@ -469,6 +479,46 @@ export function FilesPanel({
     },
     onError: (err) => setActionError((err as Error).message),
   });
+
+  const renameMutation = useMutation({
+    mutationFn: (args: { path: string; newName: string }) =>
+      api.renameFile(containerId as string, args.path, args.newName),
+    onSuccess: (data, args) => {
+      const oldPath = args.path;
+      const newPath = data.path;
+      const remap = (p: string) =>
+        p === oldPath
+          ? newPath
+          : p.startsWith(`${oldPath}/`)
+            ? `${newPath}${p.slice(oldPath.length)}`
+            : p;
+
+      setRenameTarget(null);
+      setRenameError(null);
+      setActionError(null);
+      invalidateFiles();
+      setOpenDirs((prev) => prev.map(remap));
+      setSelectedFile((prev) => {
+        if (!prev) return prev;
+        const nextPath = remap(prev.path);
+        return nextPath === prev.path ? prev : { ...prev, path: nextPath, name: baseName(nextPath) };
+      });
+      setOpenPath((prev) => (prev ? remap(prev) : prev));
+      setSelectedPaths((prev) => {
+        if (prev.size === 0) return prev;
+        const next = new Set<string>();
+        for (const p of prev) next.add(remap(p));
+        return next;
+      });
+      setCopiedPaths((prev) => prev.map(remap));
+    },
+    onError: (err) => setRenameError((err as Error).message),
+  });
+
+  const requestRename = (path: string) => {
+    setRenameError(null);
+    setRenameTarget(path);
+  };
 
   const requestDelete = (paths: string | string[]) => {
     const list = Array.isArray(paths) ? paths : [paths];
@@ -723,6 +773,23 @@ export function FilesPanel({
     />
   );
 
+  const renameDialog = (
+    <RenameFileDialog
+      path={renameTarget}
+      renaming={renameMutation.isPending}
+      error={renameError}
+      onCancel={() => {
+        if (renameMutation.isPending) return;
+        setRenameTarget(null);
+        setRenameError(null);
+      }}
+      onConfirm={(path, newName) => {
+        setRenameError(null);
+        renameMutation.mutate({ path, newName });
+      }}
+    />
+  );
+
   // ---- Editor / NBT editor / binary view for the opened file ----
   if (openPath) {
     if (openFile.isLoading) {
@@ -762,6 +829,7 @@ export function FilesPanel({
             onEditAsText={() => openFileWithMode(file.path, "edit", true)}
           />
           {deleteDialog}
+          {renameDialog}
         </>
       );
     }
@@ -775,10 +843,12 @@ export function FilesPanel({
               setOpenForceText(false);
             }}
             onEditAsText={() => openFileWithMode(file.path, "edit", true)}
+            onRename={() => requestRename(file.path)}
             onDownload={() => void handleDownloadPath(file.path)}
             onDelete={() => requestDelete(file.path)}
           />
           {deleteDialog}
+          {renameDialog}
         </>
       );
     }
@@ -789,10 +859,12 @@ export function FilesPanel({
             file={file}
             onBack={() => setOpenPath(null)}
             onEdit={() => setOpenMode("edit")}
+            onRename={() => requestRename(file.path)}
             onDownload={() => void handleDownloadPath(file.path)}
             onDelete={() => requestDelete(file.path)}
           />
           {deleteDialog}
+          {renameDialog}
         </>
       );
     }
@@ -899,6 +971,21 @@ export function FilesPanel({
                   Upload to {baseName(activeDir)}
                 </button>
                 <div className="my-1 h-px bg-border" role="separator" />
+                {singleSelectedPath && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={renameMutation.isPending}
+                    onClick={() => {
+                      requestRename(singleSelectedPath);
+                      setMobileMenuOpen(false);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs font-medium text-foreground hover:bg-accent disabled:pointer-events-none disabled:opacity-40"
+                  >
+                    <TextCursorInput className="size-3.5 text-muted-foreground" />
+                    Rename
+                  </button>
+                )}
                 <button
                   type="button"
                   role="menuitem"
@@ -1065,6 +1152,18 @@ export function FilesPanel({
               : `${selectedList.length} selected`}
           </span>
           <div className="flex flex-wrap items-center gap-1.5">
+            {selectedList.length === 1 && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={renameMutation.isPending}
+                onClick={() => requestRename(selectedList[0])}
+                className="h-7 gap-1 px-2 text-xs"
+              >
+                <TextCursorInput className="size-3.5" /> Rename
+              </Button>
+            )}
             <Button
               type="button"
               variant="outline"
@@ -1706,6 +1805,15 @@ export function FilesPanel({
                   size="sm"
                   variant="outline"
                   className="w-full"
+                  onClick={() => requestRename(selectedFile.path)}
+                >
+                  <TextCursorInput /> Rename
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="w-full"
                   onClick={() => void handleDownloadPath(selectedFile.path)}
                 >
                   <Download /> Download
@@ -1749,6 +1857,7 @@ export function FilesPanel({
       </div>
       )}
       {deleteDialog}
+      {renameDialog}
     </div>
   );
 }
@@ -1757,12 +1866,14 @@ function BinaryFileView({
   file,
   onBack,
   onEditAsText,
+  onRename,
   onDownload,
   onDelete,
 }: {
   file: FileContent;
   onBack: () => void;
   onEditAsText?: () => void;
+  onRename?: () => void;
   onDownload?: () => void;
   onDelete?: () => void;
 }) {
@@ -1797,6 +1908,11 @@ function BinaryFileView({
             className="shrink-0"
           >
             <Pencil /> Edit as text
+          </Button>
+        )}
+        {onRename && (
+          <Button type="button" variant="outline" size="sm" onClick={onRename} className="shrink-0">
+            <TextCursorInput /> Rename
           </Button>
         )}
         {onDownload && (
