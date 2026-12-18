@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Check, Copy, FolderOpen, LayoutGrid, Moon, PackagePlus, Settings, Sun, TriangleAlert } from "lucide-react";
+import { Check, Copy, ExternalLink, FolderOpen, LayoutGrid, Moon, PackagePlus, Settings, Sun, Terminal, TriangleAlert } from "lucide-react";
 
 import { ComposePanel } from "@/components/ComposePanel";
 import { ContainersPanel } from "@/components/ContainersPanel";
@@ -104,6 +104,22 @@ function CreateServerHint({
 
 type AppView = "panel" | "files" | "settings";
 
+function useMediaQuery(query: string): boolean {
+  const [matches, setMatches] = useState(() =>
+    typeof window !== "undefined" ? window.matchMedia(query).matches : true,
+  );
+
+  useEffect(() => {
+    const mql = window.matchMedia(query);
+    const onChange = (event: MediaQueryListEvent) => setMatches(event.matches);
+    setMatches(mql.matches);
+    mql.addEventListener("change", onChange);
+    return () => mql.removeEventListener("change", onChange);
+  }, [query]);
+
+  return matches;
+}
+
 function SidebarHeading({ settings }: { settings: PanelSettings }) {
   if (settings.headingMode === "none") return null;
 
@@ -143,8 +159,12 @@ function SidebarHeading({ settings }: { settings: PanelSettings }) {
 }
 
 export default function App() {
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(() => {
+    if (typeof window === "undefined") return null;
+    return new URLSearchParams(window.location.search).get("container");
+  });
   const [panelSettings, updatePanelSettings, isDark] = usePanelSettings();
+  const canFitConsole = useMediaQuery("(min-width: 640px)");
   const [view, setView] = useState<AppView>(() => {
     if (typeof window === "undefined") return "panel";
     const param = new URLSearchParams(window.location.search).get("view");
@@ -289,6 +309,11 @@ export default function App() {
 
   const statusText = engineUnavailable ? "unreachable" : online ? "Online" : "Offline";
   const toggleTheme = () => updatePanelSettings({ theme: isDark ? "light" : "dark" });
+  const openConsolePopup = () => {
+    const params = new URLSearchParams({ popup: "console" });
+    if (selectedId) params.set("container", selectedId);
+    window.open(`?${params.toString()}`, "masafumi-console", "popup,width=940,height=640");
+  };
 
   const sidebarBadge = health.data?.mock
     ? "mock data · no engine"
@@ -417,7 +442,7 @@ export default function App() {
 
               {minecraft.isLoading ? (
                 <>
-                  <Skeleton className="h-[420px] w-full lg:h-[min(62vh,640px)]" />
+                  <Skeleton className="h-10 w-full sm:h-[420px] lg:h-[min(62vh,640px)]" />
                   <Skeleton className="h-56 w-full" />
                 </>
               ) : showCreateHint ? (
@@ -436,16 +461,29 @@ export default function App() {
                       layout="grid"
                     />
                   </div>
-                  <div className="h-[420px] min-w-0 flex-1 lg:h-[min(62vh,640px)]">
-                    <ConsolePanel
-                      containerId={targetId ?? null}
-                      containerName={effectiveDetail?.name ?? targetSummary?.name}
-                      running={!!targetRunning}
-                      onOpenPopup={() =>
-                        window.open("?popup=console", "masafumi-console", "popup,width=940,height=640")
-                      }
-                    />
-                  </div>
+                  {canFitConsole ? (
+                    <div className="h-[420px] min-w-0 flex-1 lg:h-[min(62vh,640px)]">
+                      <ConsolePanel
+                        containerId={targetId ?? null}
+                        containerName={effectiveDetail?.name ?? targetSummary?.name}
+                        running={!!targetRunning}
+                        onOpenPopup={openConsolePopup}
+                      />
+                    </div>
+                  ) : (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={openConsolePopup}
+                      className="h-10 w-full justify-between bg-card px-3.5 text-sm font-medium"
+                    >
+                      <span className="flex items-center gap-2">
+                        <Terminal className="size-4 text-muted-foreground" />
+                        Open console
+                      </span>
+                      <ExternalLink className="size-4 text-muted-foreground" />
+                    </Button>
+                  )}
                   <div className="w-full shrink-0 space-y-3 lg:w-[240px]">
                     <StatusPanel
                       detail={effectiveDetail}
@@ -454,9 +492,11 @@ export default function App() {
                       loading={detail.isLoading && !effectiveDetail}
                       hideActionsBelowLg
                     />
-                    <p className="px-1 text-xs leading-5 text-muted-foreground">
-                      Console accepts: help · say … · stop · start · restart · time · list
-                    </p>
+                    {canFitConsole && (
+                      <p className="px-1 text-xs leading-5 text-muted-foreground">
+                        Console accepts: help · say … · stop · start · restart · time · list
+                      </p>
+                    )}
                   </div>
                 </div>
               )}
