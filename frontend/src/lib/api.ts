@@ -298,6 +298,11 @@ const realApi = {
       method: "POST",
       body: JSON.stringify({ path, new_name: newName }),
     }),
+  createDir: (id: string, parent: string, name: string) =>
+    fetchJson<{ ok: boolean; path: string }>(`/api/containers/${encodeURIComponent(id)}/files/mkdir`, {
+      method: "POST",
+      body: JSON.stringify({ parent, name }),
+    }),
   copyFile: (id: string, from: string, destDir: string) =>
     fetchJson<{ ok: boolean; path: string }>(`/api/containers/${encodeURIComponent(id)}/files/copy`, {
       method: "POST",

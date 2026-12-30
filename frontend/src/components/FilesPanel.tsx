@@ -18,6 +18,8 @@ import {
   FileText,
   Folder,
   FolderOpen,
+  FolderPlus,
+  FolderUp,
   MoreVertical,
   Pencil,
   Play,
@@ -37,6 +39,7 @@ const FileEditor = lazy(() =>
 import { DeleteFileDialog } from "@/components/DeleteFileDialog";
 import { FileViewer } from "@/components/FileViewer";
 import { NbtEditor } from "@/components/NbtEditor";
+import { NewFolderDialog } from "@/components/NewFolderDialog";
 import { RenameFileDialog } from "@/components/RenameFileDialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -247,6 +250,8 @@ export function FilesPanel({
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [renameTarget, setRenameTarget] = useState<string | null>(null);
   const [renameError, setRenameError] = useState<string | null>(null);
+  const [newFolderParent, setNewFolderParent] = useState<string | null>(null);
+  const [newFolderError, setNewFolderError] = useState<string | null>(null);
   const [selectMode, setSelectMode] = useState(false);
   const [selectedPaths, setSelectedPaths] = useState<Set<string>>(() => new Set());
   const [copiedPaths, setCopiedPaths] = useState<string[]>([]);
@@ -257,6 +262,7 @@ export function FilesPanel({
 
   const columnsRef = useRef<HTMLDivElement>(null);
   const uploadInputRef = useRef<HTMLInputElement>(null);
+  const uploadFolderInputRef = useRef<HTMLInputElement>(null);
   const mobileMenuRef = useRef<HTMLDivElement>(null);
   const itemButtonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const colContainerRefs = useRef<Map<number, HTMLElement>>(new Map());
@@ -520,6 +526,23 @@ export function FilesPanel({
     setRenameTarget(path);
   };
 
+  const createDirMutation = useMutation({
+    mutationFn: (args: { parent: string; name: string }) =>
+      api.createDir(containerId as string, args.parent, args.name),
+    onSuccess: () => {
+      setNewFolderParent(null);
+      setNewFolderError(null);
+      setActionError(null);
+      invalidateFiles();
+    },
+    onError: (err) => setNewFolderError((err as Error).message),
+  });
+
+  const requestNewFolder = (parentDir: string) => {
+    setNewFolderError(null);
+    setNewFolderParent(parentDir);
+  };
+
   const requestDelete = (paths: string | string[]) => {
     const list = Array.isArray(paths) ? paths : [paths];
     if (list.length === 0) return;
@@ -580,13 +603,14 @@ export function FilesPanel({
     const errors: string[] = [];
     for (let i = 0; i < list.length; i++) {
       const file = list[i];
-      setUploadStatus(`Uploading ${i + 1}/${list.length}: ${file.name}…`);
+      const relPath = (file.webkitRelativePath || file.name).replace(/^\/+/, "");
+      setUploadStatus(`Uploading ${i + 1}/${list.length}: ${relPath}…`);
       try {
         const b64 = await fileToBase64(file);
-        const destPath = `${destDir.replace(/\/+$/, "")}/${file.name}`;
+        const destPath = `${destDir.replace(/\/+$/, "")}/${relPath}`;
         await api.writeFileBase64(containerId, destPath, b64);
       } catch (err) {
-        errors.push(`${file.name}: ${(err as Error).message}`);
+        errors.push(`${relPath}: ${(err as Error).message}`);
       }
     }
     setUploadStatus(null);
@@ -790,6 +814,23 @@ export function FilesPanel({
     />
   );
 
+  const newFolderDialog = (
+    <NewFolderDialog
+      parentDir={newFolderParent}
+      creating={createDirMutation.isPending}
+      error={newFolderError}
+      onCancel={() => {
+        if (createDirMutation.isPending) return;
+        setNewFolderParent(null);
+        setNewFolderError(null);
+      }}
+      onConfirm={(parent, name) => {
+        setNewFolderError(null);
+        createDirMutation.mutate({ parent, name });
+      }}
+    />
+  );
+
   // ---- Editor / NBT editor / binary view for the opened file ----
   if (openPath) {
     if (openFile.isLoading) {
@@ -895,11 +936,24 @@ export function FilesPanel({
   // ---- Browse view: Resizable Miller columns with keyboard nav & drag-and-drop ----
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border bg-card shadow-xs">
-      {/* Hidden upload input */}
+      {/* Hidden upload inputs (files & folders) */}
       <input
         ref={uploadInputRef}
         type="file"
         multiple
+        className="hidden"
+        onChange={(e) => {
+          if (e.target.files && e.target.files.length > 0) {
+            void uploadFilesToDir(e.target.files, activeDir);
+          }
+          e.target.value = "";
+        }}
+      />
+      <input
+        ref={uploadFolderInputRef}
+        type="file"
+        multiple
+        {...({ webkitdirectory: "", directory: "" } as React.InputHTMLAttributes<HTMLInputElement>)}
         className="hidden"
         onChange={(e) => {
           if (e.target.files && e.target.files.length > 0) {
@@ -963,12 +1017,38 @@ export function FilesPanel({
                   role="menuitem"
                   onClick={() => {
                     setMobileMenuOpen(false);
-                    uploadInputRef.current?.click();
+                    requestNewFolder(activeDir);
                   }}
                   className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs font-medium text-foreground hover:bg-accent"
                 >
+                  <FolderPlus className="size-3.5 text-muted-foreground" />
+                  New folder in {baseName(activeDir)}
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={!!uploadStatus}
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    uploadInputRef.current?.click();
+                  }}
+                  className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs font-medium text-foreground hover:bg-accent disabled:pointer-events-none disabled:opacity-40"
+                >
                   <Upload className="size-3.5 text-muted-foreground" />
-                  Upload to {baseName(activeDir)}
+                  Upload files to {baseName(activeDir)}
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={!!uploadStatus}
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    uploadFolderInputRef.current?.click();
+                  }}
+                  className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs font-medium text-foreground hover:bg-accent disabled:pointer-events-none disabled:opacity-40"
+                >
+                  <FolderUp className="size-3.5 text-muted-foreground" />
+                  Upload folder to {baseName(activeDir)}
                 </button>
                 <div className="my-1 h-px bg-border" role="separator" />
                 {singleSelectedPath && (
@@ -1060,6 +1140,18 @@ export function FilesPanel({
             type="button"
             variant="outline"
             size="sm"
+            onClick={() => requestNewFolder(activeDir)}
+            disabled={createDirMutation.isPending}
+            title={`Create a new folder inside ${activeDir}`}
+            className="h-8 gap-1.5 px-2.5 text-xs"
+          >
+            <FolderPlus className="size-3.5" />
+            New folder
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
             onClick={() => uploadInputRef.current?.click()}
             disabled={!!uploadStatus}
             title={`Upload files into ${activeDir}`}
@@ -1067,6 +1159,18 @@ export function FilesPanel({
           >
             <Upload className="size-3.5" />
             Upload
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => uploadFolderInputRef.current?.click()}
+            disabled={!!uploadStatus}
+            title={`Upload a folder into ${activeDir}`}
+            className="h-8 gap-1.5 px-2.5 text-xs"
+          >
+            <FolderUp className="size-3.5" />
+            Upload folder
           </Button>
           {copiedPaths.length > 0 && !selectMode && (
             <Button
@@ -1858,6 +1962,7 @@ export function FilesPanel({
       )}
       {deleteDialog}
       {renameDialog}
+      {newFolderDialog}
     </div>
   );
 }

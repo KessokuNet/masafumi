@@ -774,6 +774,23 @@ export const mockApi = {
     }
     return { ok: true, path: target };
   },
+  createDir: async (_id: string, parent: string, name: string) => {
+    await delay(80);
+    const normParent = normalizeDir(parent);
+    const trimmed = name.trim();
+    if (!trimmed || trimmed === "." || trimmed === ".." || trimmed.includes("/") || trimmed.includes("\\")) {
+      throw new Error("invalid name: must not be empty, `.`, `..`, or contain path separators");
+    }
+    if (!mockDirs.has(normParent)) {
+      throw new Error(`parent directory not found: ${normParent}`);
+    }
+    const target = `${normParent}/${trimmed}`;
+    if (mockFiles.has(target) || mockDirs.has(target)) {
+      throw new Error(`already exists: ${target}`);
+    }
+    mockDirs.add(target);
+    return { ok: true, path: target };
+  },
   copyFile: async (_id: string, from: string, destDir: string) => {
     await delay(80);
     const normDest = normalizeDir(destDir);

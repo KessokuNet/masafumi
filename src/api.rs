@@ -90,6 +90,8 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/containers/{id}/file/raw", get(read_file_raw))
         .route("/api/containers/{id}/files/move", post(move_file))
+        .route("/api/containers/{id}/files/rename", post(rename_file))
+        .route("/api/containers/{id}/files/mkdir", post(create_dir))
         .route("/api/containers/{id}/files/copy", post(copy_file))
         .route("/api/minecraft", get(minecraft_summary))
         .route(
@@ -490,6 +492,42 @@ async fn move_file(
         ok: true,
         path: target,
     }))
+}
+
+#[derive(Deserialize)]
+struct RenameFileRequest {
+    path: String,
+    new_name: String,
+}
+
+async fn rename_file(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(req): Json<RenameFileRequest>,
+) -> Result<Json<WriteFileOk>, ApiError> {
+    let path = state
+        .client()?
+        .rename_file(&id, &req.path, &req.new_name)
+        .await?;
+    Ok(Json(WriteFileOk { ok: true, path }))
+}
+
+#[derive(Deserialize)]
+struct CreateDirRequest {
+    parent: String,
+    name: String,
+}
+
+async fn create_dir(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(req): Json<CreateDirRequest>,
+) -> Result<Json<WriteFileOk>, ApiError> {
+    let path = state
+        .client()?
+        .create_dir(&id, &req.parent, &req.name)
+        .await?;
+    Ok(Json(WriteFileOk { ok: true, path }))
 }
 
 async fn copy_file(

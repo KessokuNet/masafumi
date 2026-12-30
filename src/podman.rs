@@ -69,6 +69,20 @@ pub trait PodmanClient: Send + Sync {
     async fn write_file_bytes(&self, id: &str, path: &str, bytes: &[u8]) -> Result<(), ApiError>;
     /// Move a file/dir inside /data into another directory (drag between columns).
     async fn move_file(&self, id: &str, from: &str, dest_dir: &str) -> Result<(), ApiError>;
+    /// Rename a file/dir inside /data within its parent directory.
+    async fn rename_file(
+        &self,
+        id: &str,
+        path: &str,
+        new_name: &str,
+    ) -> Result<String, ApiError>;
+    /// Create a new directory inside /data under `parent`.
+    async fn create_dir(
+        &self,
+        id: &str,
+        parent: &str,
+        name: &str,
+    ) -> Result<String, ApiError>;
     /// Copy a file/dir inside /data into another directory (auto-renaming on collision).
     async fn copy_file(&self, id: &str, from: &str, dest_dir: &str) -> Result<String, ApiError>;
     /// Delete a file or empty directory inside /data. Symlinks are
@@ -720,6 +734,93 @@ impl PodmanClient for BollardPodman {
         )
         .await?;
         Ok(())
+    }
+
+    async fn rename_file(
+        &self,
+        id: &str,
+        path: &str,
+        new_name: &str,
+    ) -> Result<String, ApiError> {
+        let (from, target) = validate_rename_target(path, new_name)?;
+        let is_symlink = self
+            .exec_inner(id, &["test".into(), "-L".into(), from.clone()], None)
+            .await?
+            .exit_code
+            == Some(0);
+        if !is_symlink {
+            let exists = self
+                .exec_inner(id, &["test".into(), "-e".into(), from.clone()], None)
+                .await?;
+            if exists.exit_code != Some(0) {
+                return Err(ApiError::NotFound(format!("no such file: {from}")));
+            }
+        }
+        if target == from {
+            return Ok(target);
+        }
+        let target_is_symlink = self
+            .exec_inner(id, &["test".into(), "-L".into(), target.clone()], None)
+            .await?
+            .exit_code
+            == Some(0);
+        let target_exists = target_is_symlink
+            || self
+                .exec_inner(id, &["test".into(), "-e".into(), target.clone()], None)
+                .await?
+                .exit_code
+                == Some(0);
+        if target_exists {
+            return Err(ApiError::Conflict(format!(
+                "already exists: {target}"
+            )));
+        }
+        self.exec_ok(
+            id,
+            &["mv".into(), "--".into(), from.clone(), target.clone()],
+            &format!("renaming {from} to {target}"),
+        )
+        .await?;
+        Ok(target)
+    }
+
+    async fn create_dir(
+        &self,
+        id: &str,
+        parent: &str,
+        name: &str,
+    ) -> Result<String, ApiError> {
+        let (parent, target) = validate_new_child_target(parent, name)?;
+        let parent_is_dir = self
+            .exec_inner(id, &["test".into(), "-d".into(), parent.clone()], None)
+            .await?
+            .exit_code
+            == Some(0);
+        if !parent_is_dir {
+            return Err(ApiError::NotFound(format!(
+                "parent directory not found: {parent}"
+            )));
+        }
+        let target_exists = self
+            .exec_inner(id, &["test".into(), "-L".into(), target.clone()], None)
+            .await?
+            .exit_code
+            == Some(0)
+            || self
+                .exec_inner(id, &["test".into(), "-e".into(), target.clone()], None)
+                .await?
+                .exit_code
+                == Some(0);
+        if target_exists {
+            return Err(ApiError::Conflict(format!("already exists: {target}")));
+        }
+        self.exec_ok(
+            id,
+            &["mkdir".into(), "--".into(), target.clone()],
+            &format!("creating directory {target}"),
+        )
+        .await?;
+        Ok(target)
     }
 
     async fn copy_file(&self, id: &str, from: &str, dest_dir: &str) -> Result<String, ApiError> {
@@ -1450,6 +1551,77 @@ impl PodmanClient for MockPodman {
         Err(ApiError::NotFound(format!("no such file: {from}")))
     }
 
+    async fn rename_file(
+        &self,
+        id: &str,
+        path: &str,
+        new_name: &str,
+    ) -> Result<String, ApiError> {
+        self.inspect_container(id).await?;
+        let (from, target) = validate_rename_target(path, new_name)?;
+        let mut st = self.state.lock().unwrap();
+        let is_file = st.files.contains_key(&from);
+        let is_dir = st.dirs.contains(&from);
+        if !is_file && !is_dir {
+            return Err(ApiError::NotFound(format!("no such file: {from}")));
+        }
+        if target == from {
+            return Ok(target);
+        }
+        if st.files.contains_key(&target) || st.dirs.contains(&target) {
+            return Err(ApiError::Conflict(format!("already exists: {target}")));
+        }
+        if is_file {
+            let content = st.files.remove(&from).unwrap();
+            st.files.insert(target.clone(), content);
+            return Ok(target);
+        }
+        let prefix = format!("{from}/");
+        let dirs: Vec<String> = st
+            .dirs
+            .iter()
+            .filter(|d| d.as_str() == from || d.starts_with(&prefix))
+            .cloned()
+            .collect();
+        for d in &dirs {
+            st.dirs.remove(d);
+            st.dirs.insert(format!("{target}{}", &d[from.len()..]));
+        }
+        let files: Vec<String> = st
+            .files
+            .keys()
+            .filter(|f| f.starts_with(&prefix))
+            .cloned()
+            .collect();
+        for f in files {
+            let content = st.files.remove(&f).unwrap();
+            st.files
+                .insert(format!("{target}{}", &f[from.len()..]), content);
+        }
+        Ok(target)
+    }
+
+    async fn create_dir(
+        &self,
+        id: &str,
+        parent: &str,
+        name: &str,
+    ) -> Result<String, ApiError> {
+        self.inspect_container(id).await?;
+        let (parent, target) = validate_new_child_target(parent, name)?;
+        let mut st = self.state.lock().unwrap();
+        if !st.dirs.contains(&parent) {
+            return Err(ApiError::NotFound(format!(
+                "parent directory not found: {parent}"
+            )));
+        }
+        if st.files.contains_key(&target) || st.dirs.contains(&target) {
+            return Err(ApiError::Conflict(format!("already exists: {target}")));
+        }
+        st.dirs.insert(target.clone());
+        Ok(target)
+    }
+
     async fn copy_file(&self, id: &str, from: &str, dest_dir: &str) -> Result<String, ApiError> {
         self.inspect_container(id).await?;
         let from = validate_data_path(from)?;
@@ -1661,4 +1833,150 @@ mod tests {
             .files
             .contains_key("/data/test.txt"));
     }
+
+    #[tokio::test]
+    async fn renames_file_and_directory() {
+        let mock = mock();
+        let new_path = mock
+            .rename_file("minecraft", "/data/test.txt", "renamed.txt")
+            .await
+            .unwrap();
+        assert_eq!(new_path, "/data/renamed.txt");
+        {
+            let st = mock.state.lock().unwrap();
+            assert!(!st.files.contains_key("/data/test.txt"));
+            assert_eq!(st.files.get("/data/renamed.txt").unwrap(), b"hello");
+        }
+
+        // Renaming a directory also updates nested paths.
+        mock.write_file("minecraft", "/data/testdir/sub.txt", "nested")
+            .await
+            .unwrap();
+        let new_dir = mock
+            .rename_file("minecraft", "/data/testdir", "moveddir")
+            .await
+            .unwrap();
+        assert_eq!(new_dir, "/data/moveddir");
+        {
+            let st = mock.state.lock().unwrap();
+            assert!(!st.dirs.contains("/data/testdir"));
+            assert!(st.dirs.contains("/data/moveddir"));
+            assert!(!st.files.contains_key("/data/testdir/sub.txt"));
+            assert_eq!(st.files.get("/data/moveddir/sub.txt").unwrap(), b"nested");
+        }
+    }
+
+    #[tokio::test]
+    async fn rename_validates_inputs_and_conflicts() {
+        let mock = mock();
+        mock.write_file("minecraft", "/data/other.txt", "world")
+            .await
+            .unwrap();
+
+        // Conflict with existing target.
+        let err = mock
+            .rename_file("minecraft", "/data/test.txt", "other.txt")
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ApiError::Conflict(_)), "{err:?}");
+
+        // Invalid new names or root path.
+        for bad in ["", "   ", ".", "..", "a/b", "a\\b", "bad\0name"] {
+            let err = mock
+                .rename_file("minecraft", "/data/test.txt", bad)
+                .await
+                .unwrap_err();
+            assert!(matches!(err, ApiError::BadRequest(_)), "{bad:?}: {err:?}");
+        }
+        let err = mock
+            .rename_file("minecraft", "/data", "something")
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ApiError::BadRequest(_)), "{err:?}");
+
+        // Missing source.
+        let err = mock
+            .rename_file("minecraft", "/data/missing.txt", "x.txt")
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ApiError::NotFound(_)), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn creates_directory_and_validates() {
+        let mock = mock();
+        let created = mock
+            .create_dir("minecraft", "/data", "datapacks")
+            .await
+            .unwrap();
+        assert_eq!(created, "/data/datapacks");
+        assert!(mock.state.lock().unwrap().dirs.contains("/data/datapacks"));
+
+        // Duplicate name fails with Conflict.
+        let err = mock
+            .create_dir("minecraft", "/data", "datapacks")
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ApiError::Conflict(_)), "{err:?}");
+
+        // Conflict with existing file also fails.
+        let err = mock
+            .create_dir("minecraft", "/data", "test.txt")
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ApiError::Conflict(_)), "{err:?}");
+
+        // Invalid names fail with BadRequest.
+        for bad in ["", "  ", ".", "..", "a/b", "a\\b", "bad\0name"] {
+            let err = mock
+                .create_dir("minecraft", "/data", bad)
+                .await
+                .unwrap_err();
+            assert!(matches!(err, ApiError::BadRequest(_)), "{bad:?}: {err:?}");
+        }
+
+        // Missing parent fails with NotFound.
+        let err = mock
+            .create_dir("minecraft", "/data/no-such-dir", "child")
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ApiError::NotFound(_)), "{err:?}");
+    }
+}
+
+fn validate_entry_name(name: &str) -> Result<&str, ApiError> {
+    let trimmed = name.trim();
+    if trimmed.is_empty()
+        || trimmed == "."
+        || trimmed == ".."
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains('\0')
+    {
+        return Err(ApiError::BadRequest(
+            "invalid name: must not be empty, `.`, `..`, or contain path separators".into(),
+        ));
+    }
+    Ok(trimmed)
+}
+
+fn validate_rename_target(path: &str, new_name: &str) -> Result<(String, String), ApiError> {
+    let from = validate_data_path(path)?;
+    if from == "/data" {
+        return Err(ApiError::BadRequest("cannot rename /data itself".into()));
+    }
+    let name = validate_entry_name(new_name)?;
+    let parent = match from.rsplit_once('/') {
+        Some(("", _)) | None => "/data",
+        Some((p, _)) => p,
+    };
+    let target = validate_data_path(&format!("{parent}/{name}"))?;
+    Ok((from, target))
+}
+
+fn validate_new_child_target(parent: &str, name: &str) -> Result<(String, String), ApiError> {
+    let parent = validate_data_path(parent)?;
+    let name = validate_entry_name(name)?;
+    let target = validate_data_path(&format!("{parent}/{name}"))?;
+    Ok((parent, target))
 }
